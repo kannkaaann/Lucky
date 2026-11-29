@@ -1,0 +1,60 @@
+name: build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: 9.2.1
+          cache-disabled: true
+      - name: 必要ファイルの確認
+        shell: bash
+        run: |
+          echo "--- リポジトリ内の src ---"
+          find src -type f | sort
+          echo "--- 必須ファイルの有無 ---"
+          for f in build.gradle gradle.properties settings.gradle \
+            src/main/resources/fabric.mod.json \
+            src/main/java/jp/luckylobby/LuckyLobbyMod.java src/main/java/jp/luckylobby/Casino.java \
+            src/main/java/jp/luckylobby/Console.java src/main/java/jp/luckylobby/Coins.java \
+            src/main/java/jp/luckylobby/Game.java src/main/java/jp/luckylobby/GameManager.java \
+            src/main/java/jp/luckylobby/Lobby.java src/main/java/jp/luckylobby/OneBlockGame.java \
+            src/main/java/jp/luckylobby/PvpGame.java src/main/java/jp/luckylobby/RaceGame.java \
+            src/main/java/jp/luckylobby/Settings.java src/main/java/jp/luckylobby/Ui.java \
+            src/main/java/jp/luckylobby/Util.java src/main/java/jp/luckylobby/WorldFactory.java; do
+            if [ -f "$f" ]; then echo "OK    $f"; else echo "なし  $f  <-- リポジトリに追加してください"; fi
+          done
+      - name: ビルド
+        shell: bash
+        run: gradle build --console=plain 2>&1 | tee build.log
+      - name: jarの中身を確認
+        shell: bash
+        run: |
+          J=$(ls build/libs/luckylobby-*.jar | grep -v -E -- '-(sources|dev)\.jar$' | head -n 1)
+          echo "確認する jar: $J"
+          N=$(unzip -l "$J" | grep -c "jp/luckylobby/.*\.class" || true)
+          echo "jp/luckylobby の .class の数: $N"
+          if [ "$N" -lt 10 ]; then echo "ERROR: jar に Mod のクラスが入っていません(空のjar)。src/main/java の場所を確認してください"; exit 1; fi
+          unzip -l "$J" | grep -E "jp/luckylobby/(LuckyLobbyMod|Ui|Console|Casino|RaceGame)\.class"
+      - name: エラー部分だけ表示(失敗時)
+        if: failure()
+        shell: bash
+        run: |
+          echo "===== ここから下を貼ってください ====="
+          grep -n -E "error:|What went wrong|FAILED|Could not|Caused by" build.log | head -60
+          echo "----- エラー詳細 -----"
+          grep -n -A8 "What went wrong" build.log | head -40
+          echo "===== ここまで ====="
+      - uses: actions/upload-artifact@v5
+        with:
+          name: luckylobby-jar
+          path: build/libs/*.jar

@@ -1,0 +1,66 @@
+plugins {
+    id 'fabric-loom' version '1.14.10'
+    id 'maven-publish'
+}
+version = project.mod_version
+group = project.maven_group
+base { archivesName = project.archives_base_name }
+
+repositories {
+    maven { url = 'https://maven.nucleoid.xyz' }
+}
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+    modImplementation include("xyz.nucleoid:fantasy:${project.fantasy_version}")
+}
+
+// ---- 安全策1: Javaソースが所定の場所に無いと「中身が空のjar」ができてしまうので、その場合は失敗させる ----
+if (!file('src/main/java/jp/luckylobby/LuckyLobbyMod.java').exists()) {
+    throw new GradleException('src/main/java/jp/luckylobby/LuckyLobbyMod.java が見つかりません。' +
+        'ソースがリポジトリ直下の src/main/java/jp/luckylobby/ に無いと、空のjarになります。' +
+        'zipの中身を「フォルダごと」ではなく「リポジトリ直下に」アップロードしてください。')
+}
+
+// ---- 安全策2: src/main/resources/fabric.mod.json がリポジトリに無くてもビルドが通るようにする ----
+// (jar に fabric.mod.json が無いと "Cannot nest jars into none mod jar" で失敗するため)
+def modJsonFile = file('src/main/resources/fabric.mod.json')
+if (!modJsonFile.exists()) {
+    def genDir = layout.buildDirectory.dir('generated-resources').get().asFile
+    genDir.mkdirs()
+    new File(genDir, 'fabric.mod.json').setText('''{
+  "schemaVersion": 1,
+  "id": "luckylobby",
+  "version": "${version}",
+  "name": "Lucky Lobby",
+  "description": "Lobby with Lucky One-Block / Lucky Block PVP / Lucky Path Race and a casino.",
+  "authors": ["you"],
+  "environment": "*",
+  "entrypoints": { "main": ["jp.luckylobby.LuckyLobbyMod"] },
+  "depends": {
+    "fabricloader": ">=0.14.21",
+    "fabric-api": "*",
+    "minecraft": "~1.20.1",
+    "java": ">=17",
+    "lucky": "*"
+  }
+}
+''', 'UTF-8')
+    sourceSets.main.resources.srcDir(genDir)
+    logger.warn('WARNING: src/main/resources/fabric.mod.json was not found. A generated one is used. Please add the file to the repository.')
+}
+
+processResources {
+    inputs.property "version", project.version
+    filesMatching("fabric.mod.json") { expand "version": project.version }
+}
+tasks.withType(JavaCompile).configureEach {
+    it.options.release = 17
+    it.options.encoding = 'UTF-8'
+}
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}

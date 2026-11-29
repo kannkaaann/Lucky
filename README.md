@@ -10,7 +10,7 @@ Fabric 1.20.1 用Mod(専用サーバー/シングルプレイの両対応)。ロ
 - 本Modのjar(Fantasyはjar内に同梱)
 
 ## ビルド
-GitHub に push すると Actions が自動ビルドします(Java 21 + Gradle 9.2.1 + Loom 1.14.10)。`build/libs/luckylobby-*.jar` が成果物です。
+GitHub に上げると Actions が自動ビルドします(Java 21 + Gradle 9.2.1 + Loom 1.14.10)。`build/libs/luckylobby-*.jar` が成果物です。
 `fantasy_version` は `0.4.11+1.20-rc1` 固定です(1.20系で公開されている唯一の版で、1.20.1でも動作します)。
 
 ## 正しい版が動いているかの確認(v1.1.0 以降)
@@ -20,10 +20,14 @@ GitHub に push すると Actions が自動ビルドします(Java 21 + Gradle 9
 - **ホットバーが空**であること(コンパスやエメラルドが入っていたら古い版です)
 - ログ(`logs/latest.log`)に「Lucky Lobby v1.1.0 : ロビーを構築しました(ボタン操作版)」が出る
 
-## GitHub を更新するとき(重要)
-`src/main/resources/fabric.mod.json` が無いと、jar が Mod として認識されずビルドが `Cannot nest jars into none mod jar` で失敗します。無い場合は build.gradle が自動生成しますが、リポジトリにも追加してください。
-`Gui.java` `AdminMenu.java` `TeamMenu.java` は旧版の名残の**空のスタブ**です。「Add files via upload」では古いファイルが消えないため、スタブで上書きして衝突を防いでいます。削除しても構いません。
-ビルド(Actions)が**緑のチェック**になってから、Artifacts の jar を使ってください。赤のままの場合、古い jar が残っているだけです。
+## GitHub へのアップロード方法(フォルダが上がらない問題への対応)
+GitHub の画面の「ファイルを選択」では**フォルダをアップロードできません**。そのため Java ファイルは**リポジトリの直下にそのまま並べる**構成にしてあります(フォルダ不要)。
+1. zip を解凍し、中の**ファイルをすべて選択**して、リポジトリの「Add file → Upload files」へアップロード(`.java` が17個、`build.gradle`、`gradle.properties`、`settings.gradle` など)
+2. 隠しファイル(`.github/workflows/build.yml` と `.gitignore`)は画面で見えないため、「Create new file」で手入力
+3. Actions で緑のチェックを確認してから、Artifacts の jar を使う
+
+`src/main/java/jp/luckylobby/` にソースを置く従来の構成でも動きます。両方にあっても二重には読み込みません。
+`Gui.java` `AdminMenu.java` `TeamMenu.java` は旧版の名残の**空のスタブ**です(古いファイルを上書きして消すためのもの)。
 
 ## ロビーの使い方(すべてボタン)
 ワールドに入るとロビー(円形の広場)へ移動します。ボタンは石のボタン(カラーブロックの台座つき)で、クリックすると反応します。

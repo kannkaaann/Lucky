@@ -17,15 +17,30 @@ dependencies {
     modImplementation include("xyz.nucleoid:fantasy:${project.fantasy_version}")
 }
 
-// ---- 安全策1: Javaソースが所定の場所に無いと「中身が空のjar」ができてしまうので、その場合は失敗させる ----
-if (!file('src/main/java/jp/luckylobby/LuckyLobbyMod.java').exists()) {
-    throw new GradleException('src/main/java/jp/luckylobby/LuckyLobbyMod.java が見つかりません。' +
-        'ソースがリポジトリ直下の src/main/java/jp/luckylobby/ に無いと、空のjarになります。' +
-        'zipの中身を「フォルダごと」ではなく「リポジトリ直下に」アップロードしてください。')
+// ---- Javaソースの置き場所は2通りに対応 ----
+//  (A) src/main/java/jp/luckylobby/*.java   (通常の構成)
+//  (B) リポジトリ直下に *.java を並べる      (GitHubの画面でフォルダをアップロードできない場合用)
+def hasSrcLayout = file('src/main/java/jp/luckylobby/LuckyLobbyMod.java').exists()
+sourceSets {
+    main {
+        java {
+            srcDir 'src/main/java'
+            include 'jp/**/*.java'           // (A) src/main/java の中
+            if (!hasSrcLayout) {             // (A)が無いときだけ (B) を使う(両方あっても二重に読み込まない)
+                srcDir '.'
+                include '*.java'             // (B) リポジトリ直下
+            }
+        }
+    }
 }
 
-// ---- 安全策2: src/main/resources/fabric.mod.json がリポジトリに無くてもビルドが通るようにする ----
-// (jar に fabric.mod.json が無いと "Cannot nest jars into none mod jar" で失敗するため)
+// ---- 安全策1: Javaソースが無いと「中身が空のjar」ができてしまうので、その場合は失敗させる ----
+if (!file('src/main/java/jp/luckylobby/LuckyLobbyMod.java').exists() && !file('LuckyLobbyMod.java').exists()) {
+    throw new GradleException('LuckyLobbyMod.java が見つかりません。' +
+        'Javaファイル(*.java)を「リポジトリ直下」か「src/main/java/jp/luckylobby/」に置いてください。')
+}
+
+// ---- 安全策2: fabric.mod.json が無くてもビルドが通るようにする ----
 def modJsonFile = file('src/main/resources/fabric.mod.json')
 if (!modJsonFile.exists()) {
     def genDir = layout.buildDirectory.dir('generated-resources').get().asFile
@@ -49,7 +64,7 @@ if (!modJsonFile.exists()) {
 }
 ''', 'UTF-8')
     sourceSets.main.resources.srcDir(genDir)
-    logger.warn('WARNING: src/main/resources/fabric.mod.json was not found. A generated one is used. Please add the file to the repository.')
+    logger.warn('NOTE: src/main/resources/fabric.mod.json was not found. A generated one is used.')
 }
 
 processResources {

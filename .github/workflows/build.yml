@@ -19,19 +19,16 @@ jobs:
       - name: 必要ファイルの確認
         shell: bash
         run: |
-          echo "--- リポジトリ内の src ---"
-          find src -type f | sort
+          echo "--- リポジトリ直下 ---"
+          ls -A
+          echo "--- 見つかった .java ファイル ---"
+          find . -name "*.java" -not -path "./build/*" -not -path "./.gradle/*" | sort
           echo "--- 必須ファイルの有無 ---"
-          for f in build.gradle gradle.properties settings.gradle \
-            src/main/resources/fabric.mod.json \
-            src/main/java/jp/luckylobby/LuckyLobbyMod.java src/main/java/jp/luckylobby/Casino.java \
-            src/main/java/jp/luckylobby/Console.java src/main/java/jp/luckylobby/Coins.java \
-            src/main/java/jp/luckylobby/Game.java src/main/java/jp/luckylobby/GameManager.java \
-            src/main/java/jp/luckylobby/Lobby.java src/main/java/jp/luckylobby/OneBlockGame.java \
-            src/main/java/jp/luckylobby/PvpGame.java src/main/java/jp/luckylobby/RaceGame.java \
-            src/main/java/jp/luckylobby/Settings.java src/main/java/jp/luckylobby/Ui.java \
-            src/main/java/jp/luckylobby/Util.java src/main/java/jp/luckylobby/WorldFactory.java; do
+          for f in build.gradle gradle.properties settings.gradle; do
             if [ -f "$f" ]; then echo "OK    $f"; else echo "なし  $f  <-- リポジトリに追加してください"; fi
+          done
+          for n in LuckyLobbyMod Casino Console Coins Game GameManager Lobby OneBlockGame PvpGame RaceGame Settings Ui Util WorldFactory; do
+            if [ -f "$n.java" ] || [ -f "src/main/java/jp/luckylobby/$n.java" ]; then echo "OK    $n.java"; else echo "なし  $n.java  <-- リポジトリに追加してください"; fi
           done
       - name: ビルド
         shell: bash
@@ -43,7 +40,7 @@ jobs:
           echo "確認する jar: $J"
           N=$(unzip -l "$J" | grep -c "jp/luckylobby/.*\.class" || true)
           echo "jp/luckylobby の .class の数: $N"
-          if [ "$N" -lt 10 ]; then echo "ERROR: jar に Mod のクラスが入っていません(空のjar)。src/main/java の場所を確認してください"; exit 1; fi
+          if [ "$N" -lt 10 ]; then echo "ERROR: jar に Mod のクラスが入っていません(空のjar)。.java ファイルの場所を確認してください"; exit 1; fi
           unzip -l "$J" | grep -E "jp/luckylobby/(LuckyLobbyMod|Ui|Console|Casino|RaceGame)\.class"
       - name: エラー部分だけ表示(失敗時)
         if: failure()

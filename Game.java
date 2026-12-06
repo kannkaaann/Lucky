@@ -46,6 +46,10 @@ public abstract class Game {
     protected abstract void assignSpawns();
     protected abstract void giveKit(ServerPlayerEntity p, PInfo i);
     protected void onStart() {}
+    /** カウントダウン中の毎tick(残りtick数)。 */
+    protected void onCountdown(int left) {}
+    /** カウントダウン中に許す、スタート地点からの距離の二乗。これを超えると戻される。 */
+    protected double lockSq() { return 0.5; }
     protected void onTick() {}
     public boolean onDeath(ServerPlayerEntity v, DamageSource src) { return true; }
     public void onDisconnect(ServerPlayerEntity p) {}
@@ -101,10 +105,11 @@ public abstract class Game {
         switch (state) {
             case COUNTDOWN -> {
                 countdown--;
+                onCountdown(countdown);
                 for (PInfo i : players.values()) {
                     ServerPlayerEntity p = online(i);
                     if (p == null) continue;
-                    if (p.squaredDistanceTo(i.spawn) > 0.5) p.requestTeleport(i.spawn.x, i.spawn.y, i.spawn.z);
+                    if (p.squaredDistanceTo(i.spawn) > lockSq()) p.requestTeleport(i.spawn.x, i.spawn.y, i.spawn.z);
                     if (countdown > 0 && countdown % 20 == 0 && countdown <= 100)
                         Util.title(p, "§e" + (countdown / 20), "§7準備！", 0, 15, 5);
                 }

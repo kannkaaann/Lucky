@@ -7,6 +7,8 @@ import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.player.PlayerEntity;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import net.minecraft.util.math.Box;
 import net.minecraft.entity.effect.StatusEffect;
 import net.minecraft.entity.effect.StatusEffectInstance;
@@ -32,17 +34,21 @@ import java.util.*;
  * - 死んだら最初から: スタート地点へ戻り、そのレーンの壁(ラッキーブロック)も全て新品に置き直す。
  * - 自分のレーンの中心から2マス近く離れる(隣レーンへ移る等)と即死、落下も即死。
  * - 曲がり角・制限時間・ランダムイベント・順位は添付の「一本道レース v3.2」を参考。
+ * - v1.2.0: コース全体のチャンクを強制ロードしてから作る/生成を検証して自己修復する/スタートゲート/スタートとゴールの建築/距離標/浮島。
  */
 public class RaceGame extends Game {
     static final int Y = 100;          // 道の高さ
-    static final int MARGIN = 10;      // 角から最初/最後の壁までの距離
-    static final int START_CELL = 3;   // スタート位置(後ろに3マスの足場)
+    static final int MARGIN = 14;      // 角から最初/最後の壁までの距離
+    static final int START_CELL = 6;   // スタート位置(後ろに6マスの足場)
+    static final int GATE_CELL = START_CELL + 3;   // スタートゲート(開始まで通れない鉄格子)の位置
     static final int GOAL_CELLS = 3;   // 終端の金ブロック数
     static final int[][] DIRS = {{0, 1}, {-1, 0}, {0, -1}, {1, 0}}; // 南,西,北,東 (右折 = +1)
     static final BlockState[] WOOL = {
             Blocks.RED_WOOL.getDefaultState(), Blocks.BLUE_WOOL.getDefaultState(), Blocks.LIME_WOOL.getDefaultState(),
             Blocks.YELLOW_WOOL.getDefaultState(), Blocks.LIGHT_BLUE_WOOL.getDefaultState(), Blocks.ORANGE_WOOL.getDefaultState(),
             Blocks.MAGENTA_WOOL.getDefaultState(), Blocks.WHITE_WOOL.getDefaultState()};
+
+    private static final Logger LOG = LoggerFactory.getLogger("luckylobby");
 
     record Seg(int dir, int len) {}
 
@@ -61,6 +67,15 @@ public class RaceGame extends Game {
     /** 全レーンの道のマス(x,z) */
     private final Set<Long> pathKeys = new HashSet<>();
     private final List<UUID> finishOrder = new ArrayList<>();
+    private int maxOff;
+    /** 飾りの床(レーンのすき間掃除で消さない) */
+    private final Set<Long> deckKeys = new HashSet<>();
+    /** スタートゲートの鉄格子(開始で撤去) */
+    private final List<BlockPos> gate = new ArrayList<>();
+    /** 強制ロードしたチャンク */
+    private final Set<Long> forced = new HashSet<>();
+    private int[][] cs, ce;
+    private boolean verified;
     private int finishTimer = -1, timeLeft, eventIn = 500;
 
     public RaceGame(MinecraftServer server, Settings s, List<ServerPlayerEntity> ps, Map<UUID, Integer> teams) {
@@ -98,7 +113,7 @@ public class RaceGame extends Game {
             }
         }
         int K = segs.size();
-        int[][] cs = new int[K][2], ce = new int[K][2];
+        cs = new int[K][2]; ce = new int[K][2];
         int x = 0, z = 0;
         for (int k = 0; k < K; k++) {
             cs[k] = new int[]{x, z};
@@ -106,9 +121,11 @@ public class RaceGame extends Game {
             z += DIRS[segs.get(k).dir()][1] * segs.get(k).len();
             ce[k] = new int[]{x, z};
         }
-        int f = Block.NOTIFY_LISTENERS;
         BlockState lucky = Util.luckyBlock().getDefaultState();
+        maxOff = 0;
+        for (int o : off) maxOff = Math.max(maxOff, Math.abs(o));
 
+        // ① まず全レーンの道のマスを計算する(まだ何も置かない)
         for (int i = 0; i < n; i++) {
             int o = off[i];
             List<int[]> pts = new ArrayList<>();
@@ -135,12 +152,25 @@ public class RaceGame extends Game {
                 int[] q = c.get(j);
                 idx.putIfAbsent(key(q[0], q[1]), j);
                 pathKeys.add(key(q[0], q[1]));
-                world.setBlockState(new BlockPos(q[0], Y, q[1]), j >= c.size() - GOAL_CELLS
-                        ? Blocks.GOLD_BLOCK.getDefaultState() : WOOL[i % 8], f);
             }
             cellIndex.add(idx);
             wallIdx.add(new ArrayList<>());
             wallList.add(new ArrayList<>());
+        }
+
+        // ② コース沿いのチャンクを「強制ロード」する。人がいないチャンクが先に破棄されて、
+        //    置いたブロックが消える(=空中に浮くだけになる)のを防ぐ。
+        forceChunks();
+
+        // ③ 道を置く
+        int f = Block.NOTIFY_LISTENERS;
+        for (int i = 0; i < n; i++) {
+            List<int[]> c = cells.get(i);
+            for (int j = 0; j < c.size(); j++) {
+                int[] q = c.get(j);
+                world.setBlockState(new BlockPos(q[0], Y, q[1]), j >= c.size() - GOAL_CELLS
+                        ? Blocks.GOLD_BLOCK.getDefaultState() : WOOL[i % 8], f);
+            }
         }
 
         // ラッキーブロックの壁: 道+左右のすき間 の 3幅 x 高さ2
@@ -159,6 +189,167 @@ public class RaceGame extends Game {
             }
         }
         buildBarrier();
+        try {
+            scenery();
+        } catch (RuntimeException e) {
+            LOG.error("[レース] 景観(スタート/ゴール/浮島)の生成で例外。コース本体は生成済みなので続行します", e);
+        }
+        LOG.info("[レース] コース生成: レーン{}本 / 全長{}マス / 強制ロードチャンク{}個 / 壁{}枚", n, cells.get(0).size(), forced.size(), wallList.get(0).size());
+    }
+
+    private static long ckey(int cx, int cz) { return ((long) cx << 32) ^ (cz & 0xffffffffL); }
+
+    /** 道の周囲(余白2チャンク)を強制ロード。レース終了でワールドごと破棄される。 */
+    private void forceChunks() {
+        for (List<int[]> c : cells) for (int j = 0; j < c.size(); j += 3) {
+            int[] q = c.get(j);
+            int cx = q[0] >> 4, cz = q[1] >> 4;
+            for (int dx = -2; dx <= 2; dx++) for (int dz = -2; dz <= 2; dz++) {
+                if (forced.add(ckey(cx + dx, cz + dz))) world.setChunkForced(cx + dx, cz + dz, true);
+            }
+        }
+    }
+
+    private boolean chunkReady(int x, int z) { return forced.contains(ckey(x >> 4, z >> 4)); }
+
+    // ------------------------------------------------------------------
+    // 景観: スタートゲート・ゴール・距離標・浮島
+    // ------------------------------------------------------------------
+    private int px(int[] base, int[] d, int[] nn, int u, int lat) { return base[0] + d[0] * u + nn[0] * lat; }
+    private int pz(int[] base, int[] d, int[] nn, int u, int lat) { return base[1] + d[1] * u + nn[1] * lat; }
+
+    private void scenery() {
+        Voxel v = new Paste.WorldVoxel(world);
+        int K = segs.size();
+        int L = maxOff + 3;                       // 門柱の位置(レーンの外側)
+        // ---- スタート ----
+        int[] d0 = DIRS[segs.get(0).dir()], n0 = normal(segs.get(0).dir());
+        // 後ろの甲板
+        for (int u = -8; u <= -1; u++) for (int lat = -(L + 1); lat <= L + 1; lat++) {
+            int x = px(cs[0], d0, n0, u, lat), z = pz(cs[0], d0, n0, u, lat);
+            boolean edge = u == -8 || Math.abs(lat) == L + 1;
+            v.set(x, Y, z, edge ? "gold_block" : (((u + lat) & 1) == 0 ? "smooth_quartz" : "quartz_block"));
+            deckKeys.add(new BlockPos(x, Y, z).asLong());
+        }
+        // ゲートの鉄格子(開始まで通れない)
+        for (int i = 0; i < n; i++) {
+            int[] q = cells.get(i).get(GATE_CELL);
+            for (int t = -1; t <= 1; t++) for (int h = 1; h <= 2; h++) {
+                BlockPos bp = new BlockPos(q[0] + t * n0[0], Y + h, q[1] + t * n0[1]);
+                if (!gate.contains(bp)) gate.add(bp);
+            }
+        }
+        BlockState bars = Paste.state("iron_bars");
+        for (BlockPos bp : gate) world.setBlockState(bp, bars, Block.NOTIFY_LISTENERS);
+        arch(v, cs[0], d0, n0, GATE_CELL, L, "§a§lSTART", true);
+
+        // ---- ゴール ----
+        int[] dl = DIRS[segs.get(K - 1).dir()], nl = normal(segs.get(K - 1).dir());
+        for (int u = 1; u <= 10; u++) for (int lat = -(L + 1); lat <= L + 1; lat++) {
+            int x = px(ce[K - 1], dl, nl, u, lat), z = pz(ce[K - 1], dl, nl, u, lat);
+            boolean edge = u == 10 || Math.abs(lat) == L + 1;
+            v.set(x, Y, z, edge ? "gold_block" : (((u + lat) & 1) == 0 ? "smooth_quartz" : "quartz_block"));
+            deckKeys.add(new BlockPos(x, Y, z).asLong());
+        }
+        arch(v, ce[K - 1], dl, nl, 4, L, "§6§lGOAL", false);
+
+        // ---- 距離標: 25マスごとに道の脇へ柱と数字 ----
+        int travelled = 0;
+        for (int k = 0; k < K; k++) {
+            Seg sg = segs.get(k);
+            int[] d = DIRS[sg.dir()], nn = normal(sg.dir());
+            for (int u = 20; u <= sg.len() - 20; u++) {
+                int dist = travelled + u;
+                if (dist % 25 != 0) continue;
+                int side = (dist / 25) % 2 == 0 ? 1 : -1;
+                int lat = side * (maxOff + 5);
+                int x = px(cs[k], d, nn, u, lat), z = pz(cs[k], d, nn, u, lat);
+                if (!chunkReady(x, z) || nearPath(x, z, 3)) continue;
+                v.fill(x, Y - 3, z, x, Y + 4, z, "quartz_pillar[axis=y]");
+                v.set(x, Y - 4, z, "polished_blackstone_bricks");
+                v.set(x, Y + 5, z, "sea_lantern");
+                v.set(x, Y + 6, z, "gold_block");
+                Ui.label(world, x + 0.5, Y + 8.0, z + 0.5, 3f).text("§e§l" + dist + "m");
+            }
+            travelled += sg.len();
+        }
+
+        // ---- 浮島(遠景) ----
+        Random r = new Random(rnd.nextLong());
+        List<int[]> center = cells.get(0);
+        int made = 0;
+        for (int tries = 0; tries < 200 && made < 28; tries++) {
+            int[] q = center.get(r.nextInt(center.size()));
+            int rad = 3 + r.nextInt(5);
+            int side = r.nextBoolean() ? 1 : -1;
+            // 進行方向に直交する向きへ離す(近似: x/zのどちらかへ)
+            int lat = maxOff + 12 + r.nextInt(18);
+            int ix = q[0] + (r.nextBoolean() ? side * lat : r.nextInt(9) - 4);
+            int iz = q[1] + (ix == q[0] + side * lat ? r.nextInt(9) - 4 : side * lat);
+            int iy = Y - 28 + r.nextInt(55);
+            if (nearPath(ix, iz, rad + 9)) continue;
+            boolean ok = true;
+            for (int ex = -rad - 2; ex <= rad + 2 && ok; ex += 8) for (int ez = -rad - 2; ez <= rad + 2 && ok; ez += 8)
+                if (!chunkReady(ix + ex, iz + ez)) ok = false;
+            if (!chunkReady(ix, iz) || !ok) continue;
+            island(v, ix, iy, iz, rad, r);
+            made++;
+        }
+    }
+
+    private boolean nearPath(int x, int z, int r) {
+        for (int dx = -r; dx <= r; dx++) for (int dz = -r; dz <= r; dz++) if (pathKeys.contains(key(x + dx, z + dz))) return true;
+        return false;
+    }
+
+    /** 門(スタート/ゴール共通)。base=中心線の基準点、u=基準からの距離。 */
+    private void arch(Voxel v, int[] base, int[] d, int[] nn, int u, int L, String text, boolean laneColors) {
+        for (int side = -1; side <= 1; side += 2) {
+            int x = px(base, d, nn, u, side * L), z = pz(base, d, nn, u, side * L);
+            v.fill(x, Y + 1, z, x, Y + 9, z, "quartz_pillar[axis=y]");
+            v.set(x, Y + 1, z, "polished_blackstone_bricks");
+            v.set(x, Y + 10, z, "chiseled_quartz_block");
+            v.set(x, Y + 9, z, "gold_block");
+        }
+        for (int lat = -L; lat <= L; lat++) {
+            int x = px(base, d, nn, u, lat), z = pz(base, d, nn, u, lat);
+            v.set(x, Y + 10, z, "gold_block");
+            v.set(x, Y + 11, z, "quartz_slab[type=bottom]");
+        }
+        if (laneColors) {
+            for (int i = 0; i < n; i++) for (int h = 6; h <= 9; h++) {
+                // レーンの色の垂れ幕(バリア(Y+3)より上なので邪魔にならない)
+                int x = px(base, d, nn, u, off[i]), z = pz(base, d, nn, u, off[i]);
+                v.set(x, Y + h, z, h == 6 ? "gold_block" : WOOL_ID[i % 8]);
+            }
+        }
+        int cx = px(base, d, nn, u, 0), cz = pz(base, d, nn, u, 0);
+        Ui.label(world, cx + 0.5, Y + 13.5, cz + 0.5, 6f).text(text);
+        for (int side = -1; side <= 1; side += 2) {
+            int x = px(base, d, nn, u, side * (L - 1)), z = pz(base, d, nn, u, side * (L - 1));
+            v.set(x, Y + 9, z, "lantern[hanging=true]");
+            v.set(x, Y + 10, z, "gold_block");
+        }
+    }
+
+    private static final String[] WOOL_ID = {"red_wool", "blue_wool", "lime_wool", "yellow_wool", "light_blue_wool", "orange_wool", "magenta_wool", "white_wool"};
+
+    /** 小さな浮島(草+土+石、木が1本)。 */
+    private void island(Voxel v, int cx, int cy, int cz, int rad, Random r) {
+        for (int dx = -rad; dx <= rad; dx++) for (int dz = -rad; dz <= rad; dz++) {
+            double e = (dx * dx + dz * dz) / (double) (rad * rad);
+            if (e > 1) continue;
+            int depth = 1 + (int) (rad * 1.3 * (1 - Math.sqrt(e)));
+            v.set(cx + dx, cy, cz + dz, "grass_block");
+            for (int k = 1; k <= depth; k++) v.set(cx + dx, cy - k, cz + dz, k <= 2 ? "dirt" : (r.nextInt(6) == 0 ? "andesite" : "stone"));
+        }
+        if (rad >= 4) {
+            int h = 3 + r.nextInt(2);
+            v.fill(cx, cy + 1, cz, cx, cy + h, cz, "oak_log[axis=y]");
+            for (int dx = -2; dx <= 2; dx++) for (int dz = -2; dz <= 2; dz++) for (int dy = h - 1; dy <= h + 1; dy++)
+                if (Math.abs(dx) + Math.abs(dz) + Math.abs(dy - h) <= 3 && !(dx == 0 && dz == 0 && dy < h + 1))
+                    v.set(cx + dx, cy + dy, cz + dz, "oak_leaves[persistent=true]");
+        }
     }
 
     private void placeWall(int lane, int[] w, BlockState lucky) {
@@ -214,7 +405,7 @@ public class RaceGame extends Game {
                     BlockPos bp = new BlockPos(x, Y + h, z);
                     if (!wallBlocks.contains(bp.asLong()) && !world.getBlockState(bp).isAir()) world.setBlockState(bp, air, Block.NOTIFY_LISTENERS);
                 }
-                if (!isPath) { // すき間に積まれたブロックを撤去
+                if (!isPath && !deckKeys.contains(new BlockPos(x, Y, z).asLong())) { // すき間に積まれたブロックを撤去
                     BlockPos g = new BlockPos(x, Y, z);
                     if (!world.getBlockState(g).isAir()) world.setBlockState(g, air, Block.NOTIFY_LISTENERS);
                 }
@@ -223,7 +414,7 @@ public class RaceGame extends Game {
         ensureCells(lane, 0, c.size() - 1);
         for (int[] w : wallList.get(lane)) placeWall(lane, w, lucky);
         Box box = new Box(minX - 3, Y - 6, minZ - 3, maxX + 4, Y + 12, maxZ + 4);
-        for (Entity e : world.getEntitiesByClass(Entity.class, box, en -> !(en instanceof PlayerEntity))) e.discard();
+        for (Entity e : world.getEntitiesByClass(Entity.class, box, en -> !(en instanceof PlayerEntity) && !en.getCommandTags().contains("ll_label"))) e.discard();
     }
 
     @Override public boolean onDeath(ServerPlayerEntity v, DamageSource src) {
@@ -259,7 +450,33 @@ public class RaceGame extends Game {
         p.getInventory().offerOrDrop(new ItemStack(Items.BREAD, 8));
     }
 
+    @Override protected double lockSq() { return 6.25; }   // カウントダウン中は半径2.5マスまで動ける(ゲートが先へ行かせない)
+
+    /** カウントダウンの各tick: 生成の検証(最初の数tick)。足場が無ければその場で作り直す。 */
+    @Override protected void onCountdown(int left) {
+        if (verified || left > 190) return;
+        verified = true;
+        boolean ok = true;
+        for (PInfo i : players.values()) {
+            BlockPos below = BlockPos.ofFloored(i.spawn).down();
+            if (world.getBlockState(below).isAir()) {
+                ok = false;
+                LOG.error("[レース] {} の足元({})にブロックがありません。作り直します", i.name, below);
+                ensureCells(lane.get(i.id), 0, 40);
+            }
+        }
+        if (!ok) {
+            for (PInfo i : players.values()) {
+                ServerPlayerEntity p = online(i);
+                if (p != null) p.sendMessage(Util.plain("§e[レース] 足場の生成に失敗したため自動で作り直しました(ログに記録済み)"));
+            }
+        } else LOG.info("[レース] 足元の確認OK");
+    }
+
     @Override protected void onStart() {
+        BlockState air = Blocks.AIR.getDefaultState();
+        for (BlockPos bp : gate) world.setBlockState(bp, air, Block.NOTIFY_LISTENERS);
+        for (ServerPlayerEntity p : onlineAll()) world.playSound(null, p.getBlockPos(), net.minecraft.sound.SoundEvents.BLOCK_IRON_DOOR_OPEN, net.minecraft.sound.SoundCategory.BLOCKS, 1f, 1f);
         timeLeft = s.raceMinutes * 1200;
         eventIn = 500;
         Util.broadcast(onlineAll(), "§e[レース] §f空中の一本道を進め！ ラッキーブロックの壁を壊して先へ。§c隣のレーンへ移る/落ちると即死！死んだら最初から！");

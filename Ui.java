@@ -1,28 +1,35 @@
 package jp.luckylobby;
 
-import net.minecraft.block.Block;
-import net.minecraft.block.Blocks;
-import net.minecraft.block.WallMountedBlock;
-import net.minecraft.block.enums.WallMountLocation;
+import net.minecraft.block.BlockState;
 import net.minecraft.entity.Entity;
 import net.minecraft.item.Item;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.nbt.NbtFloat;
 import net.minecraft.nbt.NbtList;
 import net.minecraft.registry.Registries;
+import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.sound.SoundCategory;
+import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-/** ロビー内の物理ボタン(ブロック)と、空中に浮かぶ文字/アイテム表示。インベントリ画面は使わない。 */
+/**
+ * ロビー内の「壁ボタン」と、空中に浮かぶ文字/アイテム表示。インベントリ画面は使わない。
+ * ボタンのブロック自体は建築(LobbyDesign/CasinoDesign)が壁に取り付けてある。
+ * ここでは「そのボタンを押したら何をするか」の登録と、ボタンの近くに出す文字の管理をする。
+ */
 public final class Ui {
+    private static final Logger LOG = LoggerFactory.getLogger("luckylobby");
     private static final Map<Long, Consumer<ServerPlayerEntity>> BUTTONS = new HashMap<>();
 
     public static void clear() { BUTTONS.clear(); }
@@ -31,20 +38,25 @@ public final class Ui {
     public static boolean click(BlockPos pos, ServerPlayerEntity p) {
         Consumer<ServerPlayerEntity> a = BUTTONS.get(pos.asLong());
         if (a == null) return false;
+        p.getServerWorld().playSound(null, pos, SoundEvents.BLOCK_STONE_BUTTON_CLICK_ON, SoundCategory.BLOCKS, 0.6f, 1.3f);
         a.accept(p);
         return true;
     }
 
-    /** 台座(ブロック)の上に石のボタンを置き、上に表示ラベルを出す。 */
-    public static Label button(ServerWorld w, int x, int z, Block pedestal, String text, Consumer<ServerPlayerEntity> action) {
-        BlockPos base = new BlockPos(x, 65, z);
-        w.setBlockState(base, pedestal.getDefaultState(), Block.NOTIFY_LISTENERS);
-        BlockPos top = base.up();
-        w.setBlockState(top, Blocks.STONE_BUTTON.getDefaultState().with(WallMountedBlock.FACE, WallMountLocation.FLOOR), Block.NOTIFY_LISTENERS);
-        BUTTONS.put(base.asLong(), action);
-        BUTTONS.put(top.asLong(), action);
-        Label l = label(w, x + 0.5, 67.3, z + 0.5, 1f);
-        l.text(text);
+    /**
+     * 壁に取り付け済みのボタン(位置 x,y,z)に動作を登録する。
+     * (fx,fz) はボタンが向いている方向(南向き=(0,1) / 北向き=(0,-1) / 東向き=(1,0) / 西向き=(-1,0))。
+     * 文字は、ボタンの少し手前・少し上に浮かべる。
+     */
+    public static Label wallButton(ServerWorld w, int x, int y, int z, int fx, int fz, double labelDy, float scale,
+                                   String text, Consumer<ServerPlayerEntity> action) {
+        BlockPos pos = new BlockPos(x, y, z);
+        BlockState st = w.getBlockState(pos);
+        if (!st.isIn(BlockTags.BUTTONS))
+            LOG.warn("壁ボタンの位置 ({}, {}, {}) にボタンがありません(建築と座標がずれています): {}", x, y, z, st.getBlock());
+        BUTTONS.put(pos.asLong(), action);
+        Label l = label(w, x + 0.5 + fx * 0.25, y + labelDy, z + 0.5 + fz * 0.25, scale);
+        if (text != null) l.text(text);
         return l;
     }
 

@@ -1,12 +1,8 @@
 package jp.luckylobby;
 
-import net.minecraft.block.Block;
-import net.minecraft.block.BlockState;
-import net.minecraft.block.Blocks;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
-import net.minecraft.util.math.BlockPos;
 
 import java.util.List;
 import java.util.UUID;
@@ -14,51 +10,44 @@ import java.util.UUID;
 /** ロビーの管理コンソール(ボタン)とチーム選択の床。設定はすべてロビー内で行う。 */
 public final class Console {
     private static final Settings.Mode[] MODES = Settings.Mode.values();
-    private static final int[] MODE_X = {-6, 0, 6};
-    private static final int[] SET_X = {-10, -6, -2, 2, 6, 10};
-    private static final int MODE_Z = -15, SET_Z = -12, ACT_Z = -9;
 
     private static final Ui.Label[] modeL = new Ui.Label[3];
     private static final Ui.Label[] setL = new Ui.Label[6];
     private static Ui.Label info, startL, stopL;
 
-    // チーム床: [中心x, 中心z, 種別] 種別 0..3=チーム, -2=観戦, -1=おまかせ
-    private static final int[][] PADS = {{-9, -3, 0}, {-3, -3, 1}, {3, -3, 2}, {9, -3, 3}, {-6, 3, -2}, {6, 3, -1}};
-    private static final BlockState[] PAD_BLOCK = {
-            Blocks.RED_CONCRETE.getDefaultState(), Blocks.BLUE_CONCRETE.getDefaultState(),
-            Blocks.LIME_CONCRETE.getDefaultState(), Blocks.YELLOW_CONCRETE.getDefaultState()};
+    private static final int[][] PADS = Layout.PADS;   // {中心x, 中心z, 種別} 種別 0..3=チーム, -2=観戦, -1=おまかせ
     private static final Ui.Label[] padL = new Ui.Label[6];
 
+    /** 建築(LobbyDesign)が壁に付けたボタンへ、押したときの動作と表示を結びつける。 */
     public static void build(ServerWorld w) {
+        final int bz = Layout.CON_BTN_Z;          // ボタンは奥の壁の手前(南向き)
         for (int i = 0; i < 3; i++) {
             final Settings.Mode m = MODES[i];
-            Block ped = i == 0 ? Blocks.LIME_CONCRETE : i == 1 ? Blocks.RED_CONCRETE : Blocks.YELLOW_CONCRETE;
-            modeL[i] = Ui.button(w, MODE_X[i], MODE_Z, ped, "", p -> admin(p, () -> GameManager.settings.mode = m));
+            modeL[i] = Ui.wallButton(w, Layout.CON_MODE_X[i], Layout.CON_ROW_A, bz, 0, 1, 1.35, 0.9f, "",
+                    p -> admin(p, () -> GameManager.settings.mode = m));
         }
         for (int i = 0; i < 6; i++) {
             final int idx = i;
-            setL[i] = Ui.button(w, SET_X[i], SET_Z, Blocks.LIGHT_BLUE_CONCRETE, "", p -> admin(p, () -> settingClick(idx)));
+            setL[i] = Ui.wallButton(w, Layout.CON_SET_X[i], Layout.CON_ROW_B, bz, 0, 1, 1.35, 0.9f, "",
+                    p -> admin(p, () -> settingClick(idx)));
         }
-        startL = Ui.button(w, -3, ACT_Z, Blocks.EMERALD_BLOCK, "§a§l▶ スタート", p -> admin(p, () -> {
+        startL = Ui.wallButton(w, Layout.CON_START_X, Layout.CON_ROW_A, bz, 0, 1, 1.35, 1.0f, "§a§l▶ スタート", p -> admin(p, () -> {
             String err = GameManager.start(p.getServer());
             if (err != null) p.sendMessage(Util.plain(err));
         }));
-        stopL = Ui.button(w, 3, ACT_Z, Blocks.REDSTONE_BLOCK, "§c§l■ ゲーム強制終了", p -> admin(p, () -> {
+        stopL = Ui.wallButton(w, Layout.CON_STOP_X, Layout.CON_ROW_A, bz, 0, 1, 1.35, 0.9f, "§c§l■ ゲーム強制終了", p -> admin(p, () -> {
             if (GameManager.current == null) p.sendMessage(Util.plain("§7進行中のゲームはありません"));
             else GameManager.stop();
         }));
-        info = Ui.label(w, 0.5, 70.3, MODE_Z + 0.5, 1.6f);
-        Ui.label(w, 0.5, 68.6, SET_Z + 0.5 - 2.5, 1f).text("§7▼ モードを選び、設定を変えて、スタート ▼ §8(管理者のみ)");
+        info = Ui.label(w, 0.5, 73.6, bz + 0.3, 1.5f);
+        Ui.label(w, 0.5, 71.6, bz + 0.3, 0.7f).text("§7▼ モードを選び、設定を変えて、スタート §8(管理者のみ) §7▼");
 
-        // チーム選択の床
-        for (int i = 0; i < PADS.length; i++) {
-            int cx = PADS[i][0], cz = PADS[i][1], kind = PADS[i][2];
-            BlockState b = kind >= 0 ? PAD_BLOCK[kind] : kind == -2 ? Blocks.GRAY_CONCRETE.getDefaultState() : Blocks.WHITE_CONCRETE.getDefaultState();
-            for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++)
-                w.setBlockState(new BlockPos(cx + dx, 64, cz + dz), b, Block.NOTIFY_LISTENERS);
-            padL[i] = Ui.label(w, cx + 0.5, 66.2, cz + 0.5, 1.1f);
-        }
-        Ui.label(w, 0.5, 66.4, -6.0 + 0.5, 1f).text("§7▼ 乗った色のチームで参加(PVP/レース) ▼");
+        // 中央ホール: タイトル、チーム選択パッドの表示、各棟への案内
+        Ui.label(w, 0.5, 73.0, 0.5, 2.4f).text("§6§l★ LUCKY LOBBY ★");
+        Ui.label(w, 0.5, 70.8, 0.5, 1.0f).text("§7▼ 色の床に乗ると、そのチームで参加(PVP/レース) ▼");
+        Ui.label(w, 0.5, 78.6, -14.6, 1.5f).text("§b§l▲ GAME CONSOLE ▲\n§7ゲームコンソール");
+        Ui.label(w, 0.5, 78.6, 15.6, 1.5f).text("§6§l▼ CASINO ▼\n§7カジノ");
+        for (int i = 0; i < PADS.length; i++) padL[i] = Ui.label(w, PADS[i][0] + 0.5, 66.6, PADS[i][1] + 0.5, 1.1f);
         refresh(w.getServer());
     }
 
@@ -153,9 +142,9 @@ public final class Console {
         if (tickCount % 5 == 0) {
             boolean changed = false;
             for (ServerPlayerEntity p : Lobby.world.getPlayers()) {
-                if (p.getY() > 67) continue;
+                if (p.getY() > 67 || p.getY() < 64) continue;
                 for (int[] pad : PADS) {
-                    if (Math.abs(p.getX() - (pad[0] + 0.5)) >= 1.5 || Math.abs(p.getZ() - (pad[1] + 0.5)) >= 1.5) continue;
+                    if (Math.hypot(p.getX() - (pad[0] + 0.5), p.getZ() - (pad[1] + 0.5)) > Layout.PAD_RADIUS) continue;
                     int kind = pad[2];
                     if (kind >= 0 && !(teamActive() && kind < s.teamCount)) break;
                     UUID id = p.getUuid();

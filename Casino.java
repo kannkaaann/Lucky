@@ -1,7 +1,5 @@
 package jp.luckylobby;
 
-import net.minecraft.block.Block;
-import net.minecraft.block.Blocks;
 import net.minecraft.item.Item;
 import net.minecraft.item.Items;
 import net.minecraft.particle.ParticleTypes;
@@ -19,21 +17,24 @@ import java.util.*;
 public final class Casino {
     static final int[] BETS = {10, 50, 100, 500, 1000};
     static final Random RND = new Random();
-    static Slot slot;
+    static final List<Slot> slots = new ArrayList<>();
     static Blackjack bj;
     static Poker poker;
 
+    /** 建築(CasinoDesign)が壁・筐体に付けたボタンへ、動作と表示を結びつける。 */
     public static void build(ServerWorld w) {
-        slot = new Slot(w);
+        slots.clear();
+        for (int zc : Layout.SLOT_Z) { slots.add(new Slot(w, -1, zc)); slots.add(new Slot(w, +1, zc)); }
         bj = new Blackjack(w);
         poker = new Poker(w);
-        Ui.button(w, 0, 6, Blocks.GOLD_BLOCK, "§e所持コイン確認", p -> { ensureCoins(p); info(p); p.sendMessage(Util.plain("§e所持コイン: §f" + bal(p))); });
-        Ui.label(w, 0.5, 69.6, 5.5, 1f).text("§6§l★ CASINO ★\n§f左奥: スロット  /  正面: ブラックジャック  /  右奥: ポーカー\n§7ボタンをクリックして遊ぼう(最初は1000コイン)");
+        Ui.wallButton(w, -(Layout.CAS_W), 66, Layout.CASHIER_Z, 1, 0, 1.7, 0.9f, "§e§l所持コイン確認\n§7ボタンで表示",
+                p -> { ensureCoins(p); info(p); p.sendMessage(Util.plain("§e所持コイン: §f" + bal(p))); });
+        Ui.label(w, 0.5, 73.2, 20.5, 1.3f).text("§6§l★ CASINO ★\n§f両壁: スロット / 中央: ブラックジャック / 奥: ポーカー\n§7ボタンをクリックして遊ぼう(最初は1000コイン)");
     }
 
     public static void tick(MinecraftServer s) {
-        if (slot == null) return;
-        slot.tick();
+        if (bj == null) return;
+        for (Slot sl : slots) sl.tick();
         bj.tick();
         poker.tick();
     }
@@ -57,11 +58,6 @@ public final class Casino {
     static void fx(ServerWorld w, double x, double y, double z, boolean win) {
         w.spawnParticles(win ? ParticleTypes.HAPPY_VILLAGER : ParticleTypes.SMOKE, x, y, z, 25, 1.2, 0.6, 0.6, 0.05);
         sound(w, BlockPos.ofFloored(x, y, z), win ? SoundEvents.ENTITY_PLAYER_LEVELUP : SoundEvents.ENTITY_VILLAGER_NO, 1f);
-    }
-
-    static void wall(ServerWorld w, int x1, int x2, int z, int h, Block b) {
-        for (int x = x1; x <= x2; x++) for (int y = 65; y < 65 + h; y++)
-            w.setBlockState(new BlockPos(x, y, z), b.getDefaultState(), Block.NOTIFY_LISTENERS);
     }
 
     // ---------- カード ----------
@@ -91,23 +87,33 @@ public final class Casino {
         final ServerWorld w;
         final Ui.Label[] reel = new Ui.Label[3];
         final Ui.Label title;
+        final double reelX, cx, cy, cz;
         int betIdx = 1, t = -1, bet;
         UUID user;
         String userName = "";
         String msg = "§7SPINでレバーを引こう";
         final int[] cur = {0, 0, 0}, fin = new int[3], stopAt = {30, 45, 60};
 
-        Slot(ServerWorld w) {
+        /** dir=-1: 西壁の筐体 / +1: 東壁の筐体。zc は筐体の中心z。 */
+        Slot(ServerWorld w, int dir, int zc) {
             this.w = w;
-            wall(w, -16, -8, 12, 5, Blocks.BLACK_CONCRETE);
+            int frontX = Layout.slotFrontX(dir), bx = Layout.slotButtonX(dir), in = -dir;
+            reelX = frontX + dir + 0.5;                         // 窓の奥(筐体の中の空洞)
+            cx = reelX; cy = 69.5; cz = zc + 0.5;
             for (int i = 0; i < 3; i++) {
-                reel[i] = Ui.itemLabel(w, -14.5 + 3 * i, 67.0, 11.5, 1.8f);
+                reel[i] = Ui.itemLabel(w, reelX, 69.5, zc + 0.5 + (i - 1) * 1.0, 0.9f);
                 reel[i].item(ICON[0]);
             }
-            title = Ui.label(w, -11.5, 69.6, 11.5, 1.3f);
-            Ui.button(w, -15, 8, Blocks.RED_CONCRETE, "§cベット −", p -> { if (t < 0 && betIdx > 0) betIdx--; render(); });
-            Ui.button(w, -12, 8, Blocks.GOLD_BLOCK, "§6§lSPIN", this::spin);
-            Ui.button(w, -9, 8, Blocks.LIME_CONCRETE, "§aベット ＋", p -> { if (t < 0 && betIdx < BETS.length - 1) betIdx++; render(); });
+            double faceX = (dir < 0 ? frontX + 1 : frontX) + in * 0.3;   // 筐体の前面のすぐ手前
+            title = Ui.label(w, faceX, 71.7, zc + 0.5, 0.75f);
+            final String[] names = {"§cベット−", "§6§lSPIN", "§aベット＋"};
+            for (int k = 0; k < 3; k++) {
+                final int kk = k;
+                Ui.wallButton(w, bx, 66, Layout.slotButtonZ(dir, zc, k), in, 0, 0.95, 0.55f, names[k], p -> {
+                    if (kk == 1) spin(p);
+                    else if (t < 0) { betIdx = Math.max(0, Math.min(BETS.length - 1, betIdx + (kk == 0 ? -1 : 1))); render(); }
+                });
+            }
             render();
         }
 
@@ -143,7 +149,7 @@ public final class Casino {
                 else if (t == stopAt[r]) {
                     cur[r] = fin[r];
                     reel[r].item(ICON[fin[r]]);
-                    sound(w, new BlockPos(-12, 67, 11), SoundEvents.ENTITY_ITEM_PICKUP, 0.8f + 0.2f * r);
+                    sound(w, BlockPos.ofFloored(cx, cy, cz), SoundEvents.ENTITY_ITEM_PICKUP, 0.8f + 0.2f * r);
                 }
             }
             if (t >= stopAt[2]) {
@@ -155,8 +161,8 @@ public final class Casino {
                 if (win > 0) {
                     Coins.add(w.getServer(), user, win);
                     msg = "§6§l当たり！ +" + win;
-                    fx(w, -11.5, 68, 10.5, true);
-                } else { msg = "§7はずれ…"; fx(w, -11.5, 68, 10.5, false); }
+                    fx(w, cx, cy, cz, true);
+                } else { msg = "§7はずれ…"; fx(w, cx, cy, cz, false); }
                 if (p != null) { info(p); p.sendMessage(Util.plain("§6[スロット] " + msg)); }
             }
             render();
@@ -175,16 +181,18 @@ public final class Casino {
 
         Blackjack(ServerWorld w) {
             this.w = w;
-            wall(w, -8, 8, 18, 6, Blocks.GREEN_CONCRETE);
-            dealerL = Ui.label(w, 0.5, 69.2, 16.5, 1.4f);
-            playerL = Ui.label(w, 0.5, 67.2, 16.5, 1.4f);
-            statusL = Ui.label(w, 0.5, 71.4, 16.5, 1.3f);
-            Ui.button(w, -8, 12, Blocks.RED_CONCRETE, "§cベット −", p -> bet(p, -1));
-            Ui.button(w, -6, 12, Blocks.LIME_CONCRETE, "§aベット ＋", p -> bet(p, 1));
-            Ui.button(w, -2, 12, Blocks.GOLD_BLOCK, "§6§lDEAL", this::deal);
-            Ui.button(w, 0, 12, Blocks.YELLOW_CONCRETE, "§e§lHIT", this::hit);
-            Ui.button(w, 2, 12, Blocks.ORANGE_CONCRETE, "§6§lSTAND", p -> stand(p));
-            Ui.button(w, 4, 12, Blocks.PURPLE_CONCRETE, "§d§lDOUBLE", this::dbl);
+            final double tz = Layout.BJ_Z0 + 2.5;          // 台の中央z
+            dealerL = Ui.label(w, 0.5, 69.8, tz, 1.4f);
+            playerL = Ui.label(w, 0.5, 68.1, tz, 1.4f);
+            statusL = Ui.label(w, 0.5, 71.8, tz, 1.3f);
+            final int bz = Layout.BJ_Z0 - 1;               // ボタンは台の北面(手前側)
+            int[] bx = Layout.BJ_BTN_X;
+            Ui.wallButton(w, bx[0], 66, bz, 0, -1, 0.95, 0.75f, "§cベット −", p -> bet(p, -1));
+            Ui.wallButton(w, bx[1], 66, bz, 0, -1, 0.95, 0.75f, "§aベット ＋", p -> bet(p, 1));
+            Ui.wallButton(w, bx[2], 66, bz, 0, -1, 0.95, 0.8f, "§6§lDEAL", this::deal);
+            Ui.wallButton(w, bx[3], 66, bz, 0, -1, 0.95, 0.8f, "§e§lHIT", this::hit);
+            Ui.wallButton(w, bx[4], 66, bz, 0, -1, 0.95, 0.8f, "§6§lSTAND", p -> stand(p));
+            Ui.wallButton(w, bx[5], 66, bz, 0, -1, 0.95, 0.8f, "§d§lDOUBLE", this::dbl);
             render();
         }
 
@@ -237,8 +245,8 @@ public final class Casino {
             if (pbj || dbj) {
                 phase = 2;
                 if (pbj && dbj) { Coins.add(p.getServer(), user, bet); msg = "§eお互いBJ プッシュ"; }
-                else if (pbj) { long win = (long) (bet * 2.5); Coins.add(p.getServer(), user, win); msg = "§6§lブラックジャック！ +" + win; fx(w, 0.5, 68, 15.5, true); }
-                else { msg = "§cディーラーBJ… 負け"; fx(w, 0.5, 68, 15.5, false); }
+                else if (pbj) { long win = (long) (bet * 2.5); Coins.add(p.getServer(), user, win); msg = "§6§lブラックジャック！ +" + win; fx(w, 0.5, 68.5, Layout.BJ_Z0 + 2.5, true); }
+                else { msg = "§cディーラーBJ… 負け"; fx(w, 0.5, 68.5, Layout.BJ_Z0 + 2.5, false); }
             }
             info(p);
             render();
@@ -278,7 +286,7 @@ public final class Casino {
             phase = 2;
             if (win) { Coins.add(w.getServer(), user, bet * 2L); msg = m + " §6+" + bet; }
             else msg = m + " §7-" + bet;
-            fx(w, 0.5, 68, 15.5, win);
+            fx(w, 0.5, 68.5, Layout.BJ_Z0 + 2.5, win);
             ServerPlayerEntity u = w.getServer().getPlayerManager().getPlayer(user);
             if (u != null) info(u);
         }
@@ -305,17 +313,19 @@ public final class Casino {
 
         Poker(ServerWorld w) {
             this.w = w;
-            wall(w, 4, 16, 11, 7, Blocks.BLUE_CONCRETE);
+            final int bz = Layout.POKER_Z0 - 1;            // ボタンはカウンターの北面(手前側)
             for (int i = 0; i < 5; i++) {
                 final int idx = i;
-                cardL[i] = Ui.label(w, 6.5 + 2 * i, 67.8, 9.5, 1.7f);
-                Ui.button(w, 6 + 2 * i, 6, Blocks.WHITE_CONCRETE, "§fHOLD", p -> toggle(p, idx));
+                int hx = Layout.POKER_HOLD_X[i];
+                cardL[i] = Ui.label(w, hx + 0.5, 69.2, Layout.POKER_Z0 + 1.5, 1.7f);
+                Ui.wallButton(w, hx, 66, bz, 0, -1, 0.95, 0.7f, "§fHOLD", p -> toggle(p, idx));
             }
-            statusL = Ui.label(w, 10.5, 70.6, 9.5, 1.3f);
-            Ui.label(w, 10.5, 72.4, 10.5, 0.9f).text("§e配当(×ベット)\n§fロイヤルフラッシュ§6800 §fSF§650 §f4カード§625 §fフルハウス§69\n§fフラッシュ§66 §fストレート§64 §f3カード§63 §f2ペア§62 §fJ以上ペア§61");
-            Ui.button(w, 9, 3, Blocks.RED_CONCRETE, "§cベット −", p -> bet(p, -1));
-            dealBtn = Ui.button(w, 11, 3, Blocks.GOLD_BLOCK, "§6§lDEAL", this::action);
-            Ui.button(w, 13, 3, Blocks.LIME_CONCRETE, "§aベット ＋", p -> bet(p, 1));
+            int[] cx = Layout.POKER_CTL_X;
+            statusL = Ui.label(w, cx[1] + 0.5, 70.6, Layout.POKER_Z0 + 1.5, 1.2f);
+            Ui.label(w, 0.5, 74.3, Layout.POKER_Z0 + 2.4, 0.9f).text("§e配当(×ベット)\n§fロイヤルフラッシュ§6800 §fSF§650 §f4カード§625 §fフルハウス§69\n§fフラッシュ§66 §fストレート§64 §f3カード§63 §f2ペア§62 §fJ以上ペア§61");
+            Ui.wallButton(w, cx[0], 66, bz, 0, -1, 0.95, 0.75f, "§cベット −", p -> bet(p, -1));
+            dealBtn = Ui.wallButton(w, cx[1], 66, bz, 0, -1, 0.95, 0.8f, "§6§lDEAL", this::action);
+            Ui.wallButton(w, cx[2], 66, bz, 0, -1, 0.95, 0.75f, "§aベット ＋", p -> bet(p, 1));
             render();
         }
 
@@ -396,7 +406,7 @@ public final class Casino {
             if (win > 0) { Coins.add(w.getServer(), user, win); msg = "§6§l" + HANDS[e] + "！ +" + win; }
             else msg = "§7" + HANDS[e] + "… はずれ";
             phase = 0;
-            fx(w, 10.5, 68, 8.5, win > 0);
+            fx(w, Layout.POKER_CTL_X[1] + 0.5, 69, Layout.POKER_Z0 + 1.5, win > 0);
             ServerPlayerEntity u = w.getServer().getPlayerManager().getPlayer(user);
             if (u != null) info(u);
             java.util.Arrays.fill(hold, false);

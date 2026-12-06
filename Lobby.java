@@ -1,9 +1,6 @@
 package jp.luckylobby;
 
-import net.minecraft.block.Block;
 import org.slf4j.LoggerFactory;
-import net.minecraft.block.BlockState;
-import net.minecraft.block.Blocks;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
@@ -14,7 +11,7 @@ import net.minecraft.world.dimension.DimensionTypes;
 import xyz.nucleoid.fantasy.Fantasy;
 import xyz.nucleoid.fantasy.RuntimeWorldHandle;
 
-/** ロビー: 円形の広場。操作はすべてブロック(ボタン/床)で行い、インベントリは使わない。 */
+/** ロビー: 円形ドームホール + コンソール棟 + カジノ棟。操作はすべて壁のボタンと床のパッドで行い、インベントリは使わない。 */
 public final class Lobby {
     public static final Identifier ID = new Identifier("luckylobby", "lobby");
     public static ServerWorld world;
@@ -25,7 +22,10 @@ public final class Lobby {
         handle = Fantasy.get(server).getOrOpenPersistentWorld(ID,
                 WorldFactory.voidConfig(server, DimensionTypes.OVERWORLD, 6000, false));
         world = handle.asWorld();
-        for (int cx = -2; cx <= 2; cx++) for (int cz = -2; cz <= 2; cz++) world.setChunkForced(cx, cz, true);
+        // 建築の範囲すべてを常にロード状態にする(浮島・各棟・表示エンティティのため)
+        for (int cx = Math.floorDiv(LobbyDesign.X0, 16); cx <= Math.floorDiv(LobbyDesign.X1, 16); cx++)
+            for (int cz = Math.floorDiv(LobbyDesign.Z0, 16); cz <= Math.floorDiv(LobbyDesign.Z1, 16); cz++)
+                world.setChunkForced(cx, cz, true);
         build(server);
     }
 
@@ -34,23 +34,16 @@ public final class Lobby {
         // 以前の表示を片付ける
         server.getCommandManager().executeWithPrefix(
                 server.getCommandSource().withWorld(world).withSilent(), "kill @e[tag=ll_label]");
-        // 以前の構造物を撤去(床の上の空間)
-        BlockState air = Blocks.AIR.getDefaultState();
-        for (int x = -22; x <= 22; x++) for (int z = -22; z <= 22; z++)
-            for (int y = 65; y <= 78; y++) world.setBlockState(new BlockPos(x, y, z), air, Block.NOTIFY_LISTENERS);
-        // 床
-        BlockState q1 = Blocks.QUARTZ_BLOCK.getDefaultState(), q2 = Blocks.SMOOTH_QUARTZ.getDefaultState();
-        for (int x = -22; x <= 22; x++) for (int z = -22; z <= 22; z++) {
-            double r = Math.sqrt(x * x + z * z);
-            if (r > 20.5) continue;
-            BlockState top = r >= 19.0 ? Blocks.GOLD_BLOCK.getDefaultState() : (((x + z) & 1) == 0 ? q1 : q2);
-            world.setBlockState(new BlockPos(x, 64, z), top, Block.NOTIFY_LISTENERS);
-            world.setBlockState(new BlockPos(x, 63, z), Blocks.POLISHED_BLACKSTONE_BRICKS.getDefaultState(), Block.NOTIFY_LISTENERS);
-        }
+        // 建築(中央ドームホール・コンソール棟・カジノ棟・浮島)を図面から作り、ワールドへ合わせる。
+        // 図面の範囲内は丸ごと置き換わるので、以前のバージョンの建物は自動的に消える。
+        long t0 = System.currentTimeMillis();
+        Blueprint plan = LobbyDesign.create();
+        int changed = Paste.apply(world, plan);
+        LoggerFactory.getLogger("luckylobby").info("ロビーの建築: 図面 {} ブロック / ワールドへ {} ブロック変更 ({} ms)", plan.count(), changed, System.currentTimeMillis() - t0);
         Ui.clear();
         Console.build(world);
         Casino.build(world);
-        LoggerFactory.getLogger("luckylobby").info("Lucky Lobby v{} : ロビーを構築しました(ボタン操作版)", Util.version());
+        LoggerFactory.getLogger("luckylobby").info("Lucky Lobby v{} : ロビーを構築しました(壁ボタン版)", Util.version());
     }
 
     // ---------- プレイヤー処理 ----------

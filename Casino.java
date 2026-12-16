@@ -1,6 +1,7 @@
 package jp.luckylobby;
 
 import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.server.MinecraftServer;
@@ -9,27 +10,35 @@ import net.minecraft.server.world.ServerWorld;
 import net.minecraft.sound.SoundCategory;
 import net.minecraft.sound.SoundEvent;
 import net.minecraft.sound.SoundEvents;
+import net.minecraft.text.Text;
 import net.minecraft.util.math.BlockPos;
 
 import java.util.*;
 
-/** ロビーのカジノ。スロット / ブラックジャック / ビデオポーカーを、ボタンと空中表示だけで遊ぶ。 */
+/**
+ * ロビーのカジノ。すべて椅子に座って、卓・筐体の前面のボタンで遊ぶ。
+ *  - スロット: SPINで回し、STOPボタンを自分で押して1リールずつ止める(目押し)
+ *  - ブラックジャック: 3席で同時に遊べる(ディーラー対プレイヤー)
+ *  - ポーカー: テキサスホールデム(4席・プレイヤー同士で賭ける)
+ * 札は Mod 内のトランプのテクスチャ(minecraft:paper + CustomModelData)で表示する。
+ */
 public final class Casino {
-    static final int[] BETS = {10, 50, 100, 500, 1000};
     static final Random RND = new Random();
+    static final int[] BETS = {10, 50, 100, 500, 1000};
     static final List<Slot> slots = new ArrayList<>();
-    static Blackjack bj;
-    static Poker poker;
+    static BjTable bj;
+    static PokerTable poker;
 
-    /** 建築(CasinoDesign)が壁・筐体に付けたボタンへ、動作と表示を結びつける。 */
     public static void build(ServerWorld w) {
+        Seats.clear();
         slots.clear();
         for (int zc : Layout.SLOT_Z) { slots.add(new Slot(w, -1, zc)); slots.add(new Slot(w, +1, zc)); }
-        bj = new Blackjack(w);
-        poker = new Poker(w);
+        bj = new BjTable(w);
+        poker = new PokerTable(w);
         Ui.wallButton(w, -(Layout.CAS_W), 66, Layout.CASHIER_Z, 1, 0, 1.7, 0.9f, "§e§l所持コイン確認\n§7ボタンで表示",
-                p -> { ensureCoins(p); info(p); p.sendMessage(Util.plain("§e所持コイン: §f" + bal(p))); });
-        Ui.label(w, 0.5, 73.2, 20.5, 1.3f).text("§6§l★ CASINO ★\n§f両壁: スロット / 中央: ブラックジャック / 奥: ポーカー\n§7ボタンをクリックして遊ぼう(最初は1000コイン)");
+                p -> { ensureCoins(p); p.sendMessage(Util.plain("§e所持コイン: §f" + bal(p))); });
+        Ui.label(w, 0.5, 68.5, 20.5, 1.3f).text("§6§l★ CASINO ★\n§f椅子をクリックして座り、前のボタンで遊ぼう(Shiftで立つ)\n§7最初は1000コイン / スロット・ブラックジャック・ポーカー");
+        Ui.label(w, 0.5, 67.2, 28.0, 0.9f).text("§7◀ スロット(両壁) ▶\n§aブラックジャック §7| §bポーカー(奥)");
     }
 
     public static void tick(MinecraftServer s) {
@@ -37,9 +46,10 @@ public final class Casino {
         for (Slot sl : slots) sl.tick();
         bj.tick();
         poker.tick();
+        Seats.tick(s);
     }
 
-    // ---------- 共通 ----------
+    // ---------------------------------------------------------------- 共通
     static void ensureCoins(ServerPlayerEntity p) {
         if (Coins.get(p.getServer(), p.getUuid()) < 10) {
             Coins.set(p.getServer(), p.getUuid(), 500);
@@ -49,371 +59,395 @@ public final class Casino {
 
     static long bal(ServerPlayerEntity p) { return Coins.get(p.getServer(), p.getUuid()); }
 
-    static void info(ServerPlayerEntity p) { Util.actionBar(p, "§e所持コイン §f" + bal(p)); }
-
-    static void sound(ServerWorld w, BlockPos pos, SoundEvent s, float pitch) {
-        w.playSound(null, pos, s, SoundCategory.BLOCKS, 1f, pitch);
-    }
+    static void sound(ServerWorld w, BlockPos pos, SoundEvent s, float pitch) { w.playSound(null, pos, s, SoundCategory.BLOCKS, 1f, pitch); }
 
     static void fx(ServerWorld w, double x, double y, double z, boolean win) {
-        w.spawnParticles(win ? ParticleTypes.HAPPY_VILLAGER : ParticleTypes.SMOKE, x, y, z, 25, 1.2, 0.6, 0.6, 0.05);
+        w.spawnParticles(win ? ParticleTypes.HAPPY_VILLAGER : ParticleTypes.SMOKE, x, y, z, 25, 1.0, 0.5, 0.5, 0.05);
         sound(w, BlockPos.ofFloored(x, y, z), win ? SoundEvents.ENTITY_PLAYER_LEVELUP : SoundEvents.ENTITY_VILLAGER_NO, 1f);
     }
 
-    // ---------- カード ----------
-    record Card(int rank, int suit) {
-        static final String[] SUITS = {"♠", "♥", "♦", "♣"};
-        String label() {
-            String r = switch (rank) { case 1 -> "A"; case 11 -> "J"; case 12 -> "Q"; case 13 -> "K"; default -> String.valueOf(rank); };
-            return (suit == 1 || suit == 2 ? "§c" : "§f") + SUITS[suit] + r;
+    static void sfx(ServerWorld w, double x, double y, double z, String kind) {
+        BlockPos pos = BlockPos.ofFloored(x, y, z);
+        switch (kind) {
+            case "deal" -> sound(w, pos, SoundEvents.ITEM_BOOK_PAGE_TURN, 1.2f);
+            case "flip" -> sound(w, pos, SoundEvents.ITEM_BOOK_PAGE_TURN, 1.7f);
+            case "chip" -> sound(w, pos, SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 1.4f);
+            case "win" -> sound(w, pos, SoundEvents.ENTITY_PLAYER_LEVELUP, 1.2f);
+            default -> sound(w, pos, SoundEvents.UI_BUTTON_CLICK, 1.3f);
         }
     }
 
-    static List<Card> deck() {
-        List<Card> d = new ArrayList<>();
-        for (int s = 0; s < 4; s++) for (int r = 1; r <= 13; r++) d.add(new Card(r, s));
-        Collections.shuffle(d, RND);
-        return d;
+    /** 席に座っている本人だけが操作できる。 */
+    static boolean mine(Seats.Seat s, ServerPlayerEntity p) {
+        if (s != null && s.isUser(p)) return true;
+        Util.actionBar(p, "§c先に椅子をクリックして座ってください");
+        return false;
     }
 
-    static Card draw(List<Card> d) { return d.remove(d.size() - 1); }
-
-    // =================== スロット ===================
+    // ================================================================ スロット(目押し)
     static final class Slot {
-        static final Item[] ICON = {Items.APPLE, Items.YELLOW_DYE, Items.BELL, Items.DIAMOND, Items.NETHER_STAR};
-        static final String[] NAME = {"§cチェリー", "§eレモン", "§6ベル", "§bダイヤ", "§d§lセブン"};
-        static final int[] W = {8, 6, 4, 2, 1};
-        static final int[] PAY3 = {5, 10, 20, 50, 200};
-        final ServerWorld w;
-        final Ui.Label[] reel = new Ui.Label[3];
-        final Ui.Label title;
-        final double reelX, cx, cy, cz;
-        int betIdx = 1, t = -1, bet;
-        UUID user;
-        String userName = "";
-        String msg = "§7SPINでレバーを引こう";
-        final int[] cur = {0, 0, 0}, fin = new int[3], stopAt = {30, 45, 60};
+        static final Item[] ICON = {Items.SWEET_BERRIES, Items.EMERALD, Items.BELL, Items.DIAMOND, Items.NETHER_STAR};
+        static final String[] NAME = {"ベリー", "エメラルド", "ベル", "ダイヤ", "セブン"};
+        /** リールの絵柄の並び(16コマ): 0=ベリー 1=エメラルド 2=ベル 3=ダイヤ 4=セブン */
+        static final int[] STRIP = {0, 1, 0, 2, 0, 1, 3, 0, 1, 0, 2, 4, 0, 1, 2, 3};
+        static final int[] PAY = {4, 8, 15, 40, 150};     // 3つそろい(ベットの倍数)。ベリー2つは返金
+        static final int STEP = 3;                          // 何tickごとに1コマ進むか
+        static final double[] ROW_Y = {68.6, 68.0, 67.4};
+        static final float[] ROW_S = {0.6f, 0.85f, 0.6f};
 
-        /** dir=-1: 西壁の筐体 / +1: 東壁の筐体。zc は筐体の中心z。 */
+        final ServerWorld w;
+        final int dir;
+        final Ui.Label[][] cell = new Ui.Label[3][3];      // [リール][段(上,中,下)]
+        final Ui.Label title;
+        Seats.Seat seat;
+        int betIdx = 1, bet, step, idle;
+        boolean spinning;
+        final int[] pos = new int[3];
+        final boolean[] stopped = new boolean[3];
+        String msg = "§7SPINで回して、STOPで1つずつ止めよう";
+        final double cx, cz;
+
         Slot(ServerWorld w, int dir, int zc) {
-            this.w = w;
-            int frontX = Layout.slotFrontX(dir), bx = Layout.slotButtonX(dir), in = -dir;
-            reelX = frontX + dir + 0.5;                         // 窓の奥(筐体の中の空洞)
-            cx = reelX; cy = 69.5; cz = zc + 0.5;
-            for (int i = 0; i < 3; i++) {
-                reel[i] = Ui.itemLabel(w, reelX, 69.5, zc + 0.5 + (i - 1) * 1.0, 0.9f);
-                reel[i].item(ICON[0]);
+            this.w = w; this.dir = dir;
+            double rx = Layout.slotReelX(dir);
+            cx = rx; cz = zc + 0.5;
+            for (int k = 0; k < 3; k++) for (int r = 0; r < 3; r++) {
+                cell[k][r] = Ui.itemLabel(w, rx, ROW_Y[r], Layout.slotCol(dir, zc, k) + 0.5, ROW_S[r]);
+                cell[k][r].item(ICON[0]);
             }
-            double faceX = (dir < 0 ? frontX + 1 : frontX) + in * 0.3;   // 筐体の前面のすぐ手前
-            title = Ui.label(w, faceX, 71.7, zc + 0.5, 0.75f);
-            final String[] names = {"§cベット−", "§6§lSPIN", "§aベット＋"};
+            int faceX = dir < 0 ? Layout.slotUnitFrontX(dir) + 1 : Layout.slotUnitFrontX(dir);
+            title = Ui.label(w, faceX - dir * 0.3, 69.45, zc + 0.5, 0.8f);
+            int in = -dir;
+            String[] low = {"§cBET −", "§6§lSPIN", "§aBET ＋"};
             for (int k = 0; k < 3; k++) {
                 final int kk = k;
-                Ui.wallButton(w, bx, 66, Layout.slotButtonZ(dir, zc, k), in, 0, 0.95, 0.55f, names[k], p -> {
-                    if (kk == 1) spin(p);
-                    else if (t < 0) { betIdx = Math.max(0, Math.min(BETS.length - 1, betIdx + (kk == 0 ? -1 : 1))); render(); }
+                Ui.wallButton(w, Layout.slotRowAX(dir), 65, Layout.slotCol(dir, zc, k), in, 0, 0.92, 0.55f, low[k], p -> {
+                    if (!mine(seat, p)) return;
+                    if (kk == 1) spin(p); else changeBet(p, kk == 0 ? -1 : 1);
+                });
+                Ui.wallButton(w, Layout.slotRowBX(dir), 66, Layout.slotCol(dir, zc, k), in, 0, 0.92, 0.55f, "§e§lSTOP", p -> {
+                    if (mine(seat, p)) stop(kk, p);
                 });
             }
+            seat = Seats.add(w, Layout.slotSeatX(dir), 65, zc, Layout.slotYaw(dir), new Seats.Listener() {
+                @Override public void onSit(ServerPlayerEntity p) { ensureCoins(p); msg = "§7SPINで回して、STOPで1つずつ止めよう"; render(); }
+                @Override public void onLeave(UUID id) { if (spinning) { for (int k = 0; k < 3; k++) if (!stopped[k]) stopped[k] = true; settle(id); } msg = "§7(空席)"; render(); }
+            });
+            for (int k = 0; k < 3; k++) draw(k);
             render();
         }
 
-        static int pick() {
-            int r = RND.nextInt(21), acc = 0;
-            for (int i = 0; i < W.length; i++) { acc += W[i]; if (r < acc) return i; }
-            return 0;
+        int n() { return STRIP.length; }
+
+        void draw(int k) {
+            int p = pos[k], n = n();
+            cell[k][0].item(ICON[STRIP[(p + 1) % n]]);
+            cell[k][1].item(ICON[STRIP[p]]);
+            cell[k][2].item(ICON[STRIP[(p - 1 + n) % n]]);
         }
 
         void render() {
-            title.text("§6§l★ SLOT ★\n§7ベット §f" + BETS[betIdx] + (userName.isEmpty() ? "" : "  §7| §f" + userName) + "\n" + msg);
+            title.text("§6§l★ SLOT ★ §7BET §f" + BETS[betIdx] + "\n" + msg);
+        }
+
+        void changeBet(ServerPlayerEntity p, int d) {
+            if (spinning) { Util.actionBar(p, "§7回転中はベットを変えられません"); return; }
+            betIdx = Math.max(0, Math.min(BETS.length - 1, betIdx + d));
+            Util.actionBar(p, "§eベット §f" + BETS[betIdx] + " §7/ 所持 " + bal(p));
+            render();
         }
 
         void spin(ServerPlayerEntity p) {
-            if (t >= 0) { Util.actionBar(p, "§c回転中です"); return; }
+            if (spinning) { Util.actionBar(p, "§eSTOPボタンで1つずつ止めよう"); return; }
             ensureCoins(p);
             bet = BETS[betIdx];
-            if (!Coins.take(p.getServer(), p.getUuid(), bet)) { Util.actionBar(p, "§cコインが足りません"); return; }
-            user = p.getUuid();
-            userName = p.getName().getString();
-            for (int i = 0; i < 3; i++) fin[i] = pick();
-            t = 0;
-            msg = "§eスピン中…";
-            info(p);
+            if (!Coins.take(p.getServer(), p.getUuid(), bet)) { Util.actionBar(p, "§cコインが足りません(所持 " + bal(p) + ")"); return; }
+            for (int k = 0; k < 3; k++) { pos[k] = RND.nextInt(n()); stopped[k] = false; }
+            spinning = true; step = 0; idle = 0;
+            msg = "§eSTOPで止めよう!(ベリー=赤 / セブン=星)";
+            sound(w, BlockPos.ofFloored(cx, 67, cz), SoundEvents.BLOCK_LEVER_CLICK, 1f);
+            render();
+        }
+
+        void stop(int k, ServerPlayerEntity p) {
+            if (!spinning) { Util.actionBar(p, "§7先にSPINで回してください"); return; }
+            if (stopped[k]) return;
+            stopped[k] = true;
+            sound(w, BlockPos.ofFloored(cx, 67, cz), SoundEvents.BLOCK_STONE_BUTTON_CLICK_ON, 0.8f + 0.2f * k);
+            draw(k);
+            if (stopped[0] && stopped[1] && stopped[2]) settle(p.getUuid());
+        }
+
+        void settle(UUID who) {
+            spinning = false;
+            int a = STRIP[pos[0]], b = STRIP[pos[1]], c = STRIP[pos[2]];
+            long pay = 0;
+            if (a == b && b == c) pay = (long) PAY[a] * bet;
+            else {
+                int berries = (a == 0 ? 1 : 0) + (b == 0 ? 1 : 0) + (c == 0 ? 1 : 0);
+                if (berries == 2) pay = bet;
+            }
+            MinecraftServer s = w.getServer();
+            if (pay > 0) Coins.add(s, who, pay);
+            boolean win = pay > bet;
+            msg = pay == 0 ? "§cはずれ -" + bet : pay == bet ? "§eベリー2つ 返金" : (a == 4 ? "§6§l★ JACKPOT!! ★ " : "§a§l当たり! ") + "§a+" + (pay - bet);
+            ServerPlayerEntity p = s.getPlayerManager().getPlayer(who);
+            if (p != null) Util.actionBar(p, msg + " §7/ 所持 §f" + bal(p));
+            fx(w, cx, 68, cz, win);
             render();
         }
 
         void tick() {
-            if (t < 0) return;
-            t++;
-            for (int r = 0; r < 3; r++) {
-                if (t < stopAt[r]) { if (t % 3 == 0) { cur[r] = RND.nextInt(5); reel[r].item(ICON[cur[r]]); } }
-                else if (t == stopAt[r]) {
-                    cur[r] = fin[r];
-                    reel[r].item(ICON[fin[r]]);
-                    sound(w, BlockPos.ofFloored(cx, cy, cz), SoundEvents.ENTITY_ITEM_PICKUP, 0.8f + 0.2f * r);
+            if (!spinning) return;
+            if (++idle > 600) {    // 30秒放置したら自動で止める
+                for (int k = 0; k < 3; k++) if (!stopped[k]) { stopped[k] = true; draw(k); }
+                if (seat.user != null) settle(seat.user);
+                return;
+            }
+            if (++step >= STEP) {
+                step = 0;
+                for (int k = 0; k < 3; k++) if (!stopped[k]) { pos[k] = (pos[k] + 1) % n(); draw(k); }
+            }
+        }
+    }
+
+    // ================================================================ 共通: 卓の財布・通知
+    abstract static class Table {
+        final ServerWorld w;
+        final UUID[] who;
+        final double sx, sy, sz;   // 効果音の位置
+
+        Table(ServerWorld w, int seats, double sx, double sy, double sz) { this.w = w; who = new UUID[seats]; this.sx = sx; this.sy = sy; this.sz = sz; }
+
+        long balOf(int seat) { return who[seat] == null ? 0 : Coins.get(w.getServer(), who[seat]); }
+        boolean takeFrom(int seat, long n) { return who[seat] != null && Coins.take(w.getServer(), who[seat], n); }
+        void giveTo(int seat, long n) { if (who[seat] != null) Coins.add(w.getServer(), who[seat], n); }
+
+        List<ServerPlayerEntity> players() {
+            List<ServerPlayerEntity> l = new ArrayList<>();
+            for (UUID id : who) if (id != null) { ServerPlayerEntity p = w.getServer().getPlayerManager().getPlayer(id); if (p != null) l.add(p); }
+            return l;
+        }
+
+        void say(String s) { for (ServerPlayerEntity p : players()) p.sendMessage(Util.plain(s)); }
+        String nameOf(int seat) {
+            if (who[seat] == null) return "";
+            ServerPlayerEntity p = w.getServer().getPlayerManager().getPlayer(who[seat]);
+            return p == null ? "?" : p.getName().getString();
+        }
+        int seatIndex(UUID id) { for (int i = 0; i < who.length; i++) if (id.equals(who[i])) return i; return -1; }
+    }
+
+    // ================================================================ ブラックジャック(3席)
+    static final class BjTable extends Table implements BlackjackTable.Env {
+        final BlackjackTable t;
+        final Seats.Seat[] seat = new Seats.Seat[BlackjackTable.SEATS];
+        final Ui.Label[][] hand = new Ui.Label[BlackjackTable.SEATS][7];
+        final Ui.Label[] dealerCards = new Ui.Label[8];
+        final Ui.Label[] seatL = new Ui.Label[BlackjackTable.SEATS];
+        final Ui.Label[] hitL = new Ui.Label[BlackjackTable.SEATS];
+        final Ui.Label dealerL, statusL;
+        boolean dirty = true;
+
+        BjTable(ServerWorld w) {
+            super(w, BlackjackTable.SEATS, 0.5, 66, 35.5);
+            t = new BlackjackTable(this, RND);
+            final double ny = 66.8, nearZ = 34.9, farZ = 36.6;
+            for (int i = 0; i < BlackjackTable.SEATS; i++) {
+                final int s = i;
+                int sx = Layout.BJ_SEAT_X[i];
+                for (int j = 0; j < 7; j++) { hand[i][j] = Ui.cardLabel(w, sx + 0.5 - 0.7 + j * 0.45, ny, nearZ, 0.8f); hand[i][j].card(-1); }
+                seatL[i] = Ui.label(w, sx + 0.5, 67.55, nearZ, 0.8f);
+                seat[i] = Seats.add(w, sx, 65, Layout.BJ_SEAT_Z, 0f, new Seats.Listener() {
+                    @Override public void onSit(ServerPlayerEntity p) { ensureCoins(p); who[s] = p.getUuid(); t.sit(s); }
+                    @Override public void onLeave(UUID id) { t.leave(s); who[s] = null; dirty = true; }
+                });
+                String[] names = {"§cBET −", "§6§lDEAL", "§6§lSTAND", "§d§lDOUBLE", "§aBET ＋"};
+                for (int k = 0; k < 5; k++) {
+                    final int kk = k;
+                    Ui.Label l = Ui.wallButton(w, Layout.btnX(sx, k, 1), 65, Layout.BJ_BTN_Z, 0, -1, 0.92, 0.5f, names[k], p -> {
+                        if (!mine(seat[s], p)) return;
+                        switch (kk) {
+                            case 0 -> t.changeBet(s, -1);
+                            case 1 -> { if (t.phase == BlackjackTable.Phase.WAIT) t.dealPress(s); else t.hit(s); }
+                            case 2 -> t.stand(s);
+                            case 3 -> t.doubleDown(s);
+                            default -> t.changeBet(s, 1);
+                        }
+                    });
+                    if (k == 1) hitL[i] = l;
                 }
             }
-            if (t >= stopAt[2]) {
-                t = -1;
-                long win = 0;
-                if (fin[0] == fin[1] && fin[1] == fin[2]) win = (long) PAY3[fin[0]] * bet;
-                else { int ch = 0; for (int x : fin) if (x == 0) ch++; if (ch == 2) win = bet; }
-                ServerPlayerEntity p = w.getServer().getPlayerManager().getPlayer(user);
-                if (win > 0) {
-                    Coins.add(w.getServer(), user, win);
-                    msg = "§6§l当たり！ +" + win;
-                    fx(w, cx, cy, cz, true);
-                } else { msg = "§7はずれ…"; fx(w, cx, cy, cz, false); }
-                if (p != null) { info(p); p.sendMessage(Util.plain("§6[スロット] " + msg)); }
-            }
-            render();
-        }
-    }
-
-    // =================== ブラックジャック ===================
-    static final class Blackjack {
-        final ServerWorld w;
-        final Ui.Label dealerL, playerL, statusL;
-        List<Card> deck = new ArrayList<>(), ph = new ArrayList<>(), dh = new ArrayList<>();
-        int phase = 0, betIdx = 1, bet, idle; // 0=ベット 1=プレイ 2=終了
-        UUID user;
-        String userName = "";
-        String msg = "§7ベットを選んで DEAL";
-
-        Blackjack(ServerWorld w) {
-            this.w = w;
-            final double tz = Layout.BJ_Z0 + 2.5;          // 台の中央z
-            dealerL = Ui.label(w, 0.5, 69.8, tz, 1.4f);
-            playerL = Ui.label(w, 0.5, 68.1, tz, 1.4f);
-            statusL = Ui.label(w, 0.5, 71.8, tz, 1.3f);
-            final int bz = Layout.BJ_Z0 - 1;               // ボタンは台の北面(手前側)
-            int[] bx = Layout.BJ_BTN_X;
-            Ui.wallButton(w, bx[0], 66, bz, 0, -1, 0.95, 0.75f, "§cベット −", p -> bet(p, -1));
-            Ui.wallButton(w, bx[1], 66, bz, 0, -1, 0.95, 0.75f, "§aベット ＋", p -> bet(p, 1));
-            Ui.wallButton(w, bx[2], 66, bz, 0, -1, 0.95, 0.8f, "§6§lDEAL", this::deal);
-            Ui.wallButton(w, bx[3], 66, bz, 0, -1, 0.95, 0.8f, "§e§lHIT", this::hit);
-            Ui.wallButton(w, bx[4], 66, bz, 0, -1, 0.95, 0.8f, "§6§lSTAND", p -> stand(p));
-            Ui.wallButton(w, bx[5], 66, bz, 0, -1, 0.95, 0.8f, "§d§lDOUBLE", this::dbl);
+            for (int j = 0; j < 8; j++) { dealerCards[j] = Ui.cardLabel(w, 0.5 - 1.0 + j * 0.5, ny, farZ, 0.8f); dealerCards[j].card(-1); }
+            dealerL = Ui.label(w, 0.5, 67.55, farZ, 0.9f);
+            statusL = Ui.label(w, 0.5, 68.4, farZ, 1.0f);
             render();
         }
 
-        static int value(List<Card> h) {
-            int sum = 0, aces = 0;
-            for (Card c : h) { if (c.rank() == 1) { aces++; sum += 11; } else sum += Math.min(10, c.rank()); }
-            while (sum > 21 && aces-- > 0) sum -= 10;
-            return sum;
-        }
+        // ---- 財布・通知
+        @Override public long bal(int s) { return balOf(s); }
+        @Override public boolean take(int s, long n) { return takeFrom(s, n); }
+        @Override public void give(int s, long n) { giveTo(s, n); }
+        @Override public void changed() { dirty = true; }
+        @Override public void msg(String m) { say("§a[ブラックジャック] " + m); }
+        @Override public void sfx(String k) { Casino.sfx(w, sx, sy, sz, k); }
 
-        boolean playing() { return phase == 1; }
-
-        boolean mine(ServerPlayerEntity p) {
-            if (playing() && user != null && !user.equals(p.getUuid())) { Util.actionBar(p, "§c他のプレイヤーが使用中です"); return false; }
-            return true;
+        void tick() {
+            t.tick();
+            if (dirty || w.getTime() % 20 == 0) { dirty = false; render(); }
         }
 
         void render() {
-            StringBuilder d = new StringBuilder("§cディーラー");
-            if (!dh.isEmpty()) {
-                d.append(" §7(").append(playing() ? "?" : String.valueOf(value(dh))).append(")\n");
-                for (int i = 0; i < dh.size(); i++) d.append(playing() && i == 1 ? "§8？" : dh.get(i).label()).append("  ");
+            for (int i = 0; i < BlackjackTable.SEATS; i++) {
+                List<Integer> h = t.hand.get(i);
+                for (int j = 0; j < 7; j++) hand[i][j].card(j < h.size() ? h.get(j) : -1);
+                if (!t.seated[i]) { seatL[i].text(""); hitL[i].text("§6§lDEAL"); continue; }
+                String nm = nameOf(i);
+                if (t.playing[i]) {
+                    int v = BlackjackTable.value(h);
+                    String tail = !t.outcome[i].isEmpty() ? t.outcome[i] : (t.done[i] ? "§7待機中" : "§eあなたの番");
+                    seatL[i].text("§f" + nm + " §b(" + v + (BlackjackTable.soft(h) ? "S" : "") + ") §e" + t.bet[i] + "\n" + tail);
+                } else {
+                    seatL[i].text("§f" + nm + "\n§7ベット §e" + t.betAmount(i) + (t.ready[i] ? " §a準備OK" : " §7DEALで参加"));
+                }
+                hitL[i].text(t.phase == BlackjackTable.Phase.WAIT ? (t.ready[i] ? "§a§l準備OK" : "§6§lDEAL") : "§e§lHIT");
             }
-            dealerL.text(d.toString());
-            StringBuilder p = new StringBuilder("§a" + (userName.isEmpty() ? "プレイヤー" : userName));
-            if (!ph.isEmpty()) {
-                p.append(" §7(").append(value(ph)).append(")\n");
-                for (Card c : ph) p.append(c.label()).append("  ");
+            for (int j = 0; j < 8; j++) {
+                int c = -1;
+                if (j < t.dealer.size()) c = (j == 1 && t.dealerHidden && t.phase != BlackjackTable.Phase.WAIT) ? Cards.BACK : t.dealer.get(j);
+                dealerCards[j].card(c);
             }
-            playerL.text(p.toString());
-            statusL.text("§a§l♠ BLACKJACK ♠\n§7ベット §f" + (playing() ? bet : BETS[betIdx]) + "\n" + msg);
-        }
-
-        void bet(ServerPlayerEntity p, int d) {
-            if (playing()) { Util.actionBar(p, "§cゲーム中は変更できません"); return; }
-            betIdx = Math.max(0, Math.min(BETS.length - 1, betIdx + d));
-            render();
-        }
-
-        void deal(ServerPlayerEntity p) {
-            if (playing()) { Util.actionBar(p, mine(p) ? "§cゲーム中です(HIT/STAND/DOUBLE)" : "§c使用中です"); return; }
-            ensureCoins(p);
-            bet = BETS[betIdx];
-            if (!Coins.take(p.getServer(), p.getUuid(), bet)) { Util.actionBar(p, "§cコインが足りません"); return; }
-            user = p.getUuid(); userName = p.getName().getString(); idle = 0;
-            deck = deck(); ph.clear(); dh.clear();
-            ph.add(draw(deck)); dh.add(draw(deck)); ph.add(draw(deck)); dh.add(draw(deck));
-            phase = 1; msg = "§7HIT / STAND / DOUBLE";
-            boolean pbj = value(ph) == 21, dbj = value(dh) == 21;
-            if (pbj || dbj) {
-                phase = 2;
-                if (pbj && dbj) { Coins.add(p.getServer(), user, bet); msg = "§eお互いBJ プッシュ"; }
-                else if (pbj) { long win = (long) (bet * 2.5); Coins.add(p.getServer(), user, win); msg = "§6§lブラックジャック！ +" + win; fx(w, 0.5, 68.5, Layout.BJ_Z0 + 2.5, true); }
-                else { msg = "§cディーラーBJ… 負け"; fx(w, 0.5, 68.5, Layout.BJ_Z0 + 2.5, false); }
-            }
-            info(p);
-            render();
-        }
-
-        void hit(ServerPlayerEntity p) {
-            if (!playing() || !mine(p)) return;
-            idle = 0;
-            ph.add(draw(deck));
-            if (value(ph) > 21) settle(p, false, "§cバースト！");
-            else if (value(ph) == 21) stand(p);
-            render();
-        }
-
-        void dbl(ServerPlayerEntity p) {
-            if (!playing() || !mine(p) || ph.size() != 2) return;
-            if (!Coins.take(p.getServer(), p.getUuid(), bet)) { Util.actionBar(p, "§cコインが足りません"); return; }
-            bet *= 2;
-            ph.add(draw(deck));
-            if (value(ph) > 21) settle(p, false, "§cバースト！"); else stand(p);
-            render();
-        }
-
-        void stand(ServerPlayerEntity p) {
-            if (!playing() || (p != null && !mine(p))) return;
-            phase = 2;
-            while (value(dh) < 17) dh.add(draw(deck));
-            int pv = value(ph), dv = value(dh);
-            if (dv > 21) settle(p, true, "§aディーラーバースト！ 勝ち");
-            else if (pv > dv) settle(p, true, "§a勝ち！ " + pv + " vs " + dv);
-            else if (pv == dv) { Coins.add(w.getServer(), user, bet); msg = "§eプッシュ(引き分け)"; }
-            else settle(p, false, "§c負け… " + pv + " vs " + dv);
-            render();
-        }
-
-        void settle(ServerPlayerEntity p, boolean win, String m) {
-            phase = 2;
-            if (win) { Coins.add(w.getServer(), user, bet * 2L); msg = m + " §6+" + bet; }
-            else msg = m + " §7-" + bet;
-            fx(w, 0.5, 68.5, Layout.BJ_Z0 + 2.5, win);
-            ServerPlayerEntity u = w.getServer().getPlayerManager().getPlayer(user);
-            if (u != null) info(u);
-        }
-
-        void tick() {
-            if (playing() && ++idle > 1800) { stand(null); }
+            if (t.dealer.isEmpty()) dealerL.text("§6§lBLACKJACK §7ディーラーは17でスタンド / BJは3:2");
+            else dealerL.text("§6ディーラー " + (t.dealerHidden ? "§7(?)" : "§f(" + BlackjackTable.value(t.dealer) + ")"));
+            statusL.text(switch (t.phase) {
+                case WAIT -> t.timer > 0 ? "§e開始まで " + Math.max(0, 10 - t.timer / 20) + " 秒 §7(全員DEALで即開始)" : "§7座ってDEALを押すと参加";
+                case PLAY -> "§b各自 HIT / STAND / DOUBLE (残り " + Math.max(0, t.timer / 20) + " 秒)";
+                case DEALER -> "§eディーラーの番";
+                case RESULT -> "§aラウンド終了";
+            });
         }
     }
 
-    // =================== ビデオポーカー(ジャックス・オア・ベター) ===================
-    static final class Poker {
-        static final String[] HANDS = {"ハイカード", "ジャックス・オア・ベター", "ツーペア", "スリーカード", "ストレート", "フラッシュ", "フルハウス", "フォーカード", "ストレートフラッシュ", "ロイヤルフラッシュ"};
-        static final int[] PAY = {0, 1, 2, 3, 4, 6, 9, 25, 50, 800};
-        final ServerWorld w;
-        final Ui.Label[] cardL = new Ui.Label[5];
-        final Ui.Label statusL, dealBtn;
-        List<Card> deck = new ArrayList<>();
-        final Card[] hand = new Card[5];
-        final boolean[] hold = new boolean[5];
-        int phase = 0, betIdx = 1, bet, idle; // 0=ベット 1=ホールド選択
-        UUID user;
-        String userName = "";
-        String msg = "§7ベットを選んで DEAL";
+    // ================================================================ ポーカー(テキサスホールデム 4席)
+    static final class PokerTable extends Table implements Holdem.Env {
+        final Holdem h;
+        final Seats.Seat[] seat = new Seats.Seat[Holdem.SEATS];
+        final Ui.Label[] board = new Ui.Label[5];
+        final Ui.Label[][] hole = new Ui.Label[Holdem.SEATS][2];
+        final Ui.Label[] seatL = new Ui.Label[Holdem.SEATS];
+        final Ui.Label[] callL = new Ui.Label[Holdem.SEATS], raiseL = new Ui.Label[Holdem.SEATS], amtL = new Ui.Label[Holdem.SEATS];
+        final Ui.Label potL, resultL;
+        final String[] held = new String[Holdem.SEATS];
+        boolean dirty = true;
 
-        Poker(ServerWorld w) {
-            this.w = w;
-            final int bz = Layout.POKER_Z0 - 1;            // ボタンはカウンターの北面(手前側)
-            for (int i = 0; i < 5; i++) {
-                final int idx = i;
-                int hx = Layout.POKER_HOLD_X[i];
-                cardL[i] = Ui.label(w, hx + 0.5, 69.2, Layout.POKER_Z0 + 1.5, 1.7f);
-                Ui.wallButton(w, hx, 66, bz, 0, -1, 0.95, 0.7f, "§fHOLD", p -> toggle(p, idx));
+        PokerTable(ServerWorld w) {
+            super(w, Holdem.SEATS, 0.5, 66, 50.0);
+            h = new Holdem(this, RND);
+            Arrays.fill(held, "");
+            for (int j = 0; j < 5; j++) { board[j] = Ui.cardLabel(w, 0.5 + (j - 2) * 1.0, 66.8, 50.0, 0.85f); board[j].card(-1); }
+            potL = Ui.label(w, 0.5, 67.75, 50.0, 1.0f);
+            resultL = Ui.label(w, 0.5, 68.7, 50.0, 0.85f);
+            for (int i = 0; i < Holdem.SEATS; i++) {
+                final int s = i;
+                int[] st = Layout.PK_SEAT[i];
+                double cz = st[2] > 0 ? 48.3 : 51.7;
+                for (int j = 0; j < 2; j++) { hole[i][j] = Ui.cardLabel(w, st[0] + 0.5 + (j - 0.5) * 0.55, 66.75, cz, 0.8f); hole[i][j].card(-1); }
+                seatL[i] = Ui.label(w, st[0] + 0.5, 67.55, cz, 0.8f);
+                float yaw = st[2] > 0 ? 0f : 180f;
+                seat[i] = Seats.add(w, st[0], 65, st[1], yaw, new Seats.Listener() {
+                    @Override public void onSit(ServerPlayerEntity p) { ensureCoins(p); who[s] = p.getUuid(); h.sit(s); }
+                    @Override public void onLeave(UUID id) { h.leave(s); who[s] = null; clearHole(id); held[s] = ""; dirty = true; }
+                });
+                int bz = st[1] + st[2];
+                String[] names = {"§c§lFOLD", "§a§lCHECK", "§6§lRAISE", "§d§lALL-IN", "§b額 ▶"};
+                for (int k = 0; k < 5; k++) {
+                    final int kk = k;
+                    Ui.Label l = Ui.wallButton(w, Layout.btnX(st[0], k, st[2]), 65, bz, 0, -st[2], 0.92, 0.5f, names[k], p -> {
+                        if (!mine(seat[s], p)) return;
+                        if (kk == 4) { h.cycleRaise(s); return; }
+                        if (!h.canAct(s)) { Util.actionBar(p, h.phase == Holdem.Phase.BET ? "§7あなたの番ではありません" : "§7いまは操作できません"); return; }
+                        switch (kk) {
+                            case 0 -> h.act(s, Holdem.Act.FOLD);
+                            case 1 -> h.act(s, Holdem.Act.CALL);
+                            case 2 -> h.act(s, Holdem.Act.RAISE);
+                            default -> h.act(s, Holdem.Act.ALLIN);
+                        }
+                    });
+                    if (k == 1) callL[i] = l; else if (k == 2) raiseL[i] = l; else if (k == 4) amtL[i] = l;
+                }
             }
-            int[] cx = Layout.POKER_CTL_X;
-            statusL = Ui.label(w, cx[1] + 0.5, 70.6, Layout.POKER_Z0 + 1.5, 1.2f);
-            Ui.label(w, 0.5, 74.3, Layout.POKER_Z0 + 2.4, 0.9f).text("§e配当(×ベット)\n§fロイヤルフラッシュ§6800 §fSF§650 §f4カード§625 §fフルハウス§69\n§fフラッシュ§66 §fストレート§64 §f3カード§63 §f2ペア§62 §fJ以上ペア§61");
-            Ui.wallButton(w, cx[0], 66, bz, 0, -1, 0.95, 0.75f, "§cベット −", p -> bet(p, -1));
-            dealBtn = Ui.wallButton(w, cx[1], 66, bz, 0, -1, 0.95, 0.8f, "§6§lDEAL", this::action);
-            Ui.wallButton(w, cx[2], 66, bz, 0, -1, 0.95, 0.75f, "§aベット ＋", p -> bet(p, 1));
             render();
         }
 
-        static int eval(Card[] h) {
-            int[] cnt = new int[14];
-            boolean flush = true;
-            for (Card c : h) { cnt[c.rank()]++; if (c.suit() != h[0].suit()) flush = false; }
-            int pairs = 0, trips = 0, quads = 0, pairRank = 0;
-            for (int r = 1; r <= 13; r++) {
-                if (cnt[r] == 2) { pairs++; pairRank = r; }
-                if (cnt[r] == 3) trips++;
-                if (cnt[r] == 4) quads++;
-            }
-            boolean straight = false, royal = false;
-            if (pairs == 0 && trips == 0 && quads == 0) {
-                int min = 14, max = 0;
-                for (int r = 1; r <= 13; r++) if (cnt[r] > 0) { min = Math.min(min, r); max = Math.max(max, r); }
-                if (max - min == 4) straight = true;
-                if (cnt[1] == 1 && cnt[10] == 1 && cnt[11] == 1 && cnt[12] == 1 && cnt[13] == 1) { straight = true; royal = true; }
-            }
-            if (straight && flush) return royal ? 9 : 8;
-            if (quads > 0) return 7;
-            if (trips > 0 && pairs > 0) return 6;
-            if (flush) return 5;
-            if (straight) return 4;
-            if (trips > 0) return 3;
-            if (pairs == 2) return 2;
-            if (pairs == 1 && (pairRank == 1 || pairRank >= 11)) return 1;
-            return 0;
+        @Override public long bal(int s) { return balOf(s); }
+        @Override public boolean take(int s, long n) { return takeFrom(s, n); }
+        @Override public void give(int s, long n) { giveTo(s, n); }
+        @Override public void changed() { dirty = true; }
+        @Override public void msg(String m) { say("§b[ポーカー] " + m); }
+        @Override public void sfx(String k) { Casino.sfx(w, sx, sy, sz, k); }
+
+        void tick() {
+            h.tick();
+            if (dirty || w.getTime() % 20 == 0) { dirty = false; render(); }
         }
 
-        boolean mine(ServerPlayerEntity p) {
-            if (phase == 1 && user != null && !user.equals(p.getUuid())) { Util.actionBar(p, "§c他のプレイヤーが使用中です"); return false; }
-            return true;
+        void clearHole(UUID id) {
+            ServerPlayerEntity p = id == null ? null : w.getServer().getPlayerManager().getPlayer(id);
+            if (p == null) return;
+            p.getInventory().setStack(3, ItemStack.EMPTY);
+            p.getInventory().setStack(4, ItemStack.EMPTY);
+        }
+
+        static ItemStack cardItem(int c) {
+            ItemStack st = new ItemStack(Items.PAPER);
+            st.getOrCreateNbt().putInt("CustomModelData", Cards.model(c));
+            st.setCustomName(Text.literal(Cards.text(c)));
+            return st;
         }
 
         void render() {
-            for (int i = 0; i < 5; i++)
-                cardL[i].text(hand[i] == null ? "§8？" : hand[i].label() + (phase == 1 && hold[i] ? "\n§a§lHOLD" : ""));
-            dealBtn.text(phase == 0 ? "§6§lDEAL" : "§e§lDRAW");
-            statusL.text("§9§l♥ VIDEO POKER ♥\n§7ベット §f" + (phase == 1 ? bet : BETS[betIdx]) + (userName.isEmpty() ? "" : " §7| §f" + userName) + "\n" + msg);
-        }
-
-        void bet(ServerPlayerEntity p, int d) {
-            if (phase == 1) { Util.actionBar(p, "§cゲーム中は変更できません"); return; }
-            betIdx = Math.max(0, Math.min(BETS.length - 1, betIdx + d));
-            render();
-        }
-
-        void toggle(ServerPlayerEntity p, int i) {
-            if (phase != 1 || !mine(p)) return;
-            idle = 0;
-            hold[i] = !hold[i];
-            render();
-        }
-
-        void action(ServerPlayerEntity p) {
-            if (phase == 0) {
-                ensureCoins(p);
-                bet = BETS[betIdx];
-                if (!Coins.take(p.getServer(), p.getUuid(), bet)) { Util.actionBar(p, "§cコインが足りません"); return; }
-                user = p.getUuid(); userName = p.getName().getString(); idle = 0;
-                deck = deck();
-                for (int i = 0; i < 5; i++) { hand[i] = draw(deck); hold[i] = false; }
-                phase = 1; msg = "§7残すカードの下のボタンでHOLD → DRAW";
-                info(p);
-            } else {
-                if (!mine(p)) return;
-                finishDraw(p);
+            // 場のカード
+            boolean hand = h.phase == Holdem.Phase.BET || h.phase == Holdem.Phase.RUNOUT || h.phase == Holdem.Phase.RESULT;
+            for (int j = 0; j < 5; j++) board[j].card(j < h.shown ? h.board[j] : (hand ? Cards.BACK : -1));
+            // ポット表示
+            potL.text(switch (h.phase) {
+                case WAIT -> {
+                    int n = 0; for (int i = 0; i < Holdem.SEATS; i++) if (h.seated[i]) n++;
+                    yield n < 2 ? "§7テキサスホールデム §f(2人以上で開始)\n§7SB " + Holdem.SB + " / BB " + Holdem.BB
+                            : "§e開始まで " + Math.max(0, 8 - h.timer / 20) + " 秒";
+                }
+                default -> "§6POT §f" + h.pot() + "\n§7" + h.street + (h.phase == Holdem.Phase.BET ? " / 現在のベット §f" + h.currentBet : "");
+            });
+            resultL.text(h.phase == Holdem.Phase.RESULT ? h.result : "");
+            for (int i = 0; i < Holdem.SEATS; i++) {
+                boolean in = h.inHand[i];
+                int c0 = h.hole[i][0], c1 = h.hole[i][1];
+                boolean show = in && !h.folded[i] && (h.revealed[i]);
+                hole[i][0].card(in && !h.folded[i] ? (show ? c0 : Cards.BACK) : -1);
+                hole[i][1].card(in && !h.folded[i] ? (show ? c1 : Cards.BACK) : -1);
+                if (!h.seated[i]) { seatL[i].text(""); continue; }
+                String tag = !in ? "§7待機" : h.folded[i] ? "§7フォールド" : h.allIn[i] ? "§dオールイン" : (h.turn == i ? "§e§l▶ あなたの番 (" + Math.max(0, h.timer / 20) + ")" : "§bBET " + h.bet[i]);
+                seatL[i].text("§f" + nameOf(i) + (h.dealer == i && in ? " §6(D)" : "") + "\n§e" + balOf(i) + " " + tag);
+                boolean my = h.canAct(i);
+                long tc = h.toCall(i);
+                callL[i].text(tc == 0 ? "§a§lCHECK" : "§a§lCALL " + Math.min(tc, balOf(i)));
+                raiseL[i].text("§6§lRAISE +" + h.raiseAmount(i));
+                amtL[i].text("§b額 ▶ " + h.raiseAmount(i));
+                // 自分の手札(持ち札として手元だけに見せる): ホットバー + アクションバー
+                String key = in && !h.folded[i] ? c0 + "," + c1 : "";
+                if (!key.equals(held[i])) {
+                    held[i] = key;
+                    ServerPlayerEntity p = who[i] == null ? null : w.getServer().getPlayerManager().getPlayer(who[i]);
+                    if (p != null) {
+                        if (key.isEmpty()) clearHole(who[i]);
+                        else { p.getInventory().setStack(3, cardItem(c0)); p.getInventory().setStack(4, cardItem(c1)); }
+                    }
+                }
+                if (!key.isEmpty() && w.getTime() % 20 == 0) {
+                    ServerPlayerEntity p = who[i] == null ? null : w.getServer().getPlayerManager().getPlayer(who[i]);
+                    if (p != null) Util.actionBar(p, "§7あなたの手札 " + Cards.text(c0) + " " + Cards.text(c1) + (my ? "  §e§l← あなたの番" : ""));
+                }
             }
-            render();
-        }
-
-        void finishDraw(ServerPlayerEntity p) {
-            for (int i = 0; i < 5; i++) if (!hold[i]) hand[i] = draw(deck);
-            int e = eval(hand);
-            long win = (long) PAY[e] * bet;
-            if (win > 0) { Coins.add(w.getServer(), user, win); msg = "§6§l" + HANDS[e] + "！ +" + win; }
-            else msg = "§7" + HANDS[e] + "… はずれ";
-            phase = 0;
-            fx(w, Layout.POKER_CTL_X[1] + 0.5, 69, Layout.POKER_Z0 + 1.5, win > 0);
-            ServerPlayerEntity u = w.getServer().getPlayerManager().getPlayer(user);
-            if (u != null) info(u);
-            java.util.Arrays.fill(hold, false);
-        }
-
-        void tick() {
-            if (phase == 1 && ++idle > 1800) { finishDraw(null); render(); }
         }
     }
 }

@@ -126,7 +126,7 @@ public final class Console {
             int kind = PADS[i][2];
             if (kind >= 0) {
                 boolean active = teamActive() && kind < s.teamCount;
-                padL[i].text(active ? Util.teamLabel(kind) + " §f" + cnt[i] + "人" : "§8" + Settings.TEAM_NAMES[kind] + "チーム(未使用)");
+                padL[i].text(active ? Util.teamLabel(kind) + " §f" + cnt[i] + "人" : "§8" + Settings.TEAM_NAMES[kind] + "チーム §7(管理者が乗ると有効)");
             } else if (kind == -2) padL[i].text("§7観戦 §f" + cnt[4] + "人");
             else padL[i].text("§fおまかせ(自動) §f" + cnt[5] + "人");
         }
@@ -146,7 +146,16 @@ public final class Console {
                 for (int[] pad : PADS) {
                     if (Math.hypot(p.getX() - (pad[0] + 0.5), p.getZ() - (pad[1] + 0.5)) > Layout.PAD_RADIUS) continue;
                     int kind = pad[2];
-                    if (kind >= 0 && !(teamActive() && kind < s.teamCount)) break;
+                    if (kind >= 0 && !(teamActive() && kind < s.teamCount)) {
+                        // チーム戦が無効(個人戦)のとき: 管理者が乗ったら自動で有効にする
+                        if (s.mode == Settings.Mode.ONEBLOCK) { Util.actionBar(p, "§7ワンブロックではチームは使いません"); break; }
+                        if (!Util.isAdmin(p)) { Util.actionBar(p, "§cチーム戦が無効です §7(管理者が乗ると有効になります)"); break; }
+                        int cnt = 4;
+                        for (int c : Settings.TEAM_COUNTS) if (c >= Math.max(2, kind + 1)) { cnt = c; break; }
+                        s.teamCount = cnt;
+                        changed = true;
+                        Util.actionBar(p, "§aチーム戦を有効にしました(" + cnt + "チーム)");
+                    }
                     UUID id = p.getUuid();
                     if (s.teamOf.getOrDefault(id, -1) != kind) {
                         s.teamOf.put(id, kind);

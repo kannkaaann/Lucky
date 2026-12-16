@@ -34,6 +34,9 @@ public final class Ui {
 
     public static void clear() { BUTTONS.clear(); }
 
+    /** ブロックをクリックしたときの動作を登録する(椅子など)。 */
+    public static void onClick(BlockPos pos, Consumer<ServerPlayerEntity> action) { BUTTONS.put(pos.asLong(), action); }
+
     /** ボタンのクリックを処理。登録されたボタンなら true。 */
     public static boolean click(BlockPos pos, ServerPlayerEntity p) {
         Consumer<ServerPlayerEntity> a = BUTTONS.get(pos.asLong());
@@ -68,6 +71,13 @@ public final class Ui {
         return new Label(w, "item_display", x, y, z, scale);
     }
 
+    /** トランプ用: 常にこちらを向いて立つカード(縦だけ回転)。card() で絵柄を変える。 */
+    public static Label cardLabel(ServerWorld w, double x, double y, double z, float scale) {
+        Label l = new Label(w, "item_display", x, y, z, scale);
+        l.billboard = "vertical";
+        return l;
+    }
+
     public static final class Label {
         private final ServerWorld world;
         private final String type;
@@ -75,6 +85,7 @@ public final class Ui {
         private final float scale;
         private UUID id;
         private String last = "";
+        String billboard = "center";
 
         Label(ServerWorld w, String type, double x, double y, double z, float scale) {
             this.world = w; this.type = type; this.x = x; this.y = y; this.z = z; this.scale = scale;
@@ -106,6 +117,29 @@ public final class Ui {
             });
         }
 
+        /** トランプの絵柄(Cards の番号。-1=非表示、Cards.BACK=裏面)。モデルは Mod 内のテクスチャ。 */
+        public void card(int c) {
+            String key = "card:" + c;
+            if (key.equals(last) && entity() != null) return;
+            last = key;
+            apply(n -> {
+                NbtCompound it = new NbtCompound();
+                if (c < 0) { it.putString("id", "minecraft:air"); it.putByte("Count", (byte) 1); }
+                else {
+                    it.putString("id", "minecraft:paper");
+                    it.putByte("Count", (byte) 1);
+                    NbtCompound tag = new NbtCompound();
+                    tag.putInt("CustomModelData", Cards.model(c));
+                    it.put("tag", tag);
+                }
+                n.put("item", it);
+                n.putString("item_display", "fixed");
+            });
+        }
+
+        /** 表示を消す(エンティティは残す)。 */
+        public void clearText() { text(""); }
+
         private void apply(Consumer<NbtCompound> f) {
             Entity e = entity();
             if (e == null) {
@@ -114,7 +148,7 @@ public final class Ui {
                 e.refreshPositionAndAngles(x, y, z, 0f, 0f);
                 e.addCommandTag("ll_label");
                 NbtCompound n = e.writeNbt(new NbtCompound());
-                n.putString("billboard", "center");
+                n.putString("billboard", billboard);
                 if (scale != 1f) n.put("transformation", transform(scale));
                 f.accept(n);
                 e.readNbt(n);

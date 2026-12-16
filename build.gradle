@@ -67,6 +67,30 @@ if (!modJsonFile.exists()) {
     logger.warn('NOTE: src/main/resources/fabric.mod.json was not found. A generated one is used.')
 }
 
+// ---- トランプのテクスチャ: card_assets.txt(「パス|base64」の行)を展開してjarに入れる ----
+//  GitHubの画面ではPNG等をフォルダごと上げにくいので、画像はテキストにして1ファイルで持つ。
+def cardFile = file('card_assets.txt')
+if (cardFile.exists()) {
+    def cardDir = layout.buildDirectory.dir('generated-card-assets').get().asFile
+    cardDir.deleteDir()
+    cardDir.mkdirs()
+    int cardCount = 0
+    cardFile.eachLine('UTF-8') { line ->
+        def t = line.trim()
+        if (t.isEmpty() || t.startsWith('#')) return
+        int bar = t.indexOf('|')
+        if (bar < 0) return
+        def out = new File(cardDir, t.substring(0, bar))
+        out.parentFile.mkdirs()
+        out.bytes = Base64.getDecoder().decode(t.substring(bar + 1))
+        cardCount++
+    }
+    sourceSets.main.resources.srcDir(cardDir)
+    logger.lifecycle("card assets: ${cardCount} files")
+} else {
+    logger.warn('NOTE: card_assets.txt was not found. Playing-card textures will be missing (cards show as plain paper).')
+}
+
 processResources {
     inputs.property "version", project.version
     filesMatching("fabric.mod.json") { expand "version": project.version }

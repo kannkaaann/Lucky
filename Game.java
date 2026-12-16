@@ -4,6 +4,7 @@ import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.GameMode;
@@ -14,7 +15,7 @@ import xyz.nucleoid.fantasy.RuntimeWorldHandle;
 import java.util.*;
 
 public abstract class Game {
-    public enum State { COUNTDOWN, RUNNING, ENDING }
+    public enum State { PREPARING, COUNTDOWN, RUNNING, ENDING }
 
     public static class PInfo {
         public UUID id; public String name; public int team = -1;
@@ -28,7 +29,7 @@ public abstract class Game {
     protected final List<RuntimeWorldHandle> handles = new ArrayList<>();
     public ServerWorld world;
     public State state = State.COUNTDOWN;
-    protected int ticks, countdown = 200, endTimer;
+    protected int ticks, countdown = 200, endTimer, prep;
     public boolean finished;
 
     protected Game(MinecraftServer server, Settings s, List<ServerPlayerEntity> ps, Map<UUID, Integer> teams) {
@@ -45,6 +46,16 @@ public abstract class Game {
     protected abstract void build();
     protected abstract void assignSpawns();
     protected abstract void giveKit(ServerPlayerEntity p, PInfo i);
+    /** 世界を作ってからプレイヤーを送るまでの待ち時間(tick)。0なら即座に送る。 */
+    protected int prepareTicks() { return 0; }
+    /** 待ち時間が過ぎたあと、さらに待つ必要があるか(まだ準備できていなければ false)。 */
+    protected boolean prepReady() { return true; }
+    /** 診断コマンド(/lucky diag)用の追加情報。 */
+    public List<String> diagLines() {
+        List<String> l = new ArrayList<>();
+        l.add("§7ゲーム: §f" + name() + " §7状態: §f" + state + " §7世界: §f" + (world == null ? "なし" : world.getRegistryKey().getValue().toString()));
+        return l;
+    }
     protected void onStart() {}
     /** カウントダウン中の毎tick(残りtick数)。 */
     protected void onCountdown(int left) {}
@@ -53,6 +64,12 @@ public abstract class Game {
     protected void onTick() {}
     public boolean onDeath(ServerPlayerEntity v, DamageSource src) { return true; }
     public void onDisconnect(ServerPlayerEntity p) {}
+
+    protected ServerWorld openPersistent(Identifier id, RuntimeWorldConfig cfg) {
+        RuntimeWorldHandle h = Fantasy.get(server).getOrOpenPersistentWorld(id, cfg);
+        handles.add(h);
+        return h.asWorld();
+    }
 
     protected ServerWorld open(RuntimeWorldConfig cfg) {
         RuntimeWorldHandle h = Fantasy.get(server).openTemporaryWorld(cfg);
@@ -77,6 +94,19 @@ public abstract class Game {
         build();
         assignSpawns();
         setupTeams();
+        int wait = prepareTicks();
+        if (wait > 0) {
+            // 世界を作った直後には送らず、少し待ってチャンクが読み込まれてから全員を送る
+            state = State.PREPARING; prep = wait;
+            for (ServerPlayerEntity p : onlineAll()) Util.title(p, "§6" + name(), "§7コースを生成しています…", 0, wait + 20, 10);
+            return;
+        }
+        arrive();
+    }
+
+    /** プレイヤーを新しい世界へ送り、カウントダウンを始める。 */
+    protected void arrive() {
+        state = State.COUNTDOWN;
         for (PInfo i : players.values()) {
             ServerPlayerEntity p = online(i);
             if (p == null) { i.alive = false; continue; }
@@ -103,6 +133,9 @@ public abstract class Game {
     public final void tick() {
         ticks++;
         switch (state) {
+            case PREPARING -> {
+                if (--prep <= 0 && (prepReady() || prep < -200)) arrive();
+            }
             case COUNTDOWN -> {
                 countdown--;
                 onCountdown(countdown);

@@ -56,6 +56,10 @@ public class LuckyLobbyMod implements ModInitializer {
                     if (GameManager.isActiveParticipant(p.getUuid())) p.sendMessage(Text.literal("§cゲーム中は戻れません"));
                     else Lobby.sendToLobby(p);
                     return 1; }))
+                .then(CommandManager.literal("diag").executes(c -> {
+                    ServerPlayerEntity p = c.getSource().getPlayerOrThrow();
+                    for (String line : Diag.report(p)) p.sendMessage(Text.literal(line));
+                    return 1; }))
                 .then(CommandManager.literal("rebuild").requires(op).executes(c -> { Lobby.build(c.getSource().getServer()); return 1; }))
                 .then(CommandManager.literal("stop").requires(op).executes(c -> { GameManager.stop(); return 1; })));
         });

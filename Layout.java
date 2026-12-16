@@ -29,34 +29,34 @@ public final class Layout {
     public static final int CON_START_X = 5, CON_STOP_X = 10;
     public static final int[] CON_SET_X = {-10, -6, -2, 2, 6, 10};
 
-    // ---- 南: カジノ棟 ----
+    // ---- 南: カジノ棟(すべて座って遊ぶ。座った目線 y≈66.4 に合わせた低い作り) ----
     public static final int CAS_W = 16;                 // 内側の半幅(x = -16..16)
     public static final int CAS_BACK_WALL_Z = 58;
-    public static final int CAS_WALL_TOP = 73;
-    /** スロットマシンの中心z(西壁・東壁にそれぞれ並ぶ) */
-    public static final int[] SLOT_Z = {30, 37, 44, 51};
-    /** ブラックジャック台: 手前(北)側の面がボタン面。台は x=-7..7, z=BJ_Z0..BJ_Z0+4 */
-    public static final int BJ_Z0 = 36, BJ_X0 = -7, BJ_X1 = 7;
-    /** ビデオポーカー台(奥の壁際): x=-12..12, z=POKER_Z0..57。ボタンは z=POKER_Z0-1 */
-    public static final int POKER_Z0 = 55;
-    /** カジノの出納窓口(西壁寄り・入口付近) */
-    public static final int CASHIER_Z = 22;
+    public static final int CAS_WALL_TOP = 70, CAS_RISE = 4;
+    public static final int CASHIER_Z = 22;             // 出納窓口(西壁寄り・入口付近)
 
-    /** ブラックジャックのボタンx: [ベット−, ベット＋, DEAL, HIT, STAND, DOUBLE]。zは BJ_Z0-1、高さ66、北向き */
-    public static final int[] BJ_BTN_X = {-6, -4, -1, 1, 3, 5};
-    /** ビデオポーカー: HOLDボタンx(カード1〜5)と、操作ボタンx [ベット−, DEAL/DRAW, ベット＋] */
-    public static final int[] POKER_HOLD_X = {-8, -6, -4, -2, 0};
-    public static final int[] POKER_CTL_X = {4, 6, 8};
-
-    /** スロット筐体: dir=-1 西壁(前面は東向き) / +1 東壁(前面は西向き)。前面ブロックのx */
-    public static int slotFrontX(int dir) { return dir * (CAS_W - 2); }
-    /** スロットのボタンx(前面の手前の空気マス) */
-    public static int slotButtonX(int dir) { return dir * (CAS_W - 3); }
-    /** スロットのボタンz。k: 0=ベット− 1=SPIN 2=ベット＋(プレイヤーから見て左→右) */
-    public static int slotButtonZ(int dir, int zc, int k) {
-        int off = (k - 1) * 2;
-        return dir < 0 ? zc - off : zc + off;
-    }
-    /** ボタンの向き(ブロック状態の facing) */
+    // スロット: 両壁に3台ずつ。1台は幅7(zc-3..zc+3)。前に椅子(座る)、ボタンは筐体の前面
+    public static final int[] SLOT_Z = {30, 38, 46};
+    public static int slotUnitFrontX(int dir) { return dir * (CAS_W - 2); }   // 本体の前面ブロック
+    public static int slotDeckX(int dir) { return dir * (CAS_W - 3); }        // 張り出し台(高さ65だけ)
+    public static int slotRowAX(int dir) { return dir * (CAS_W - 4); }        // 下段ボタン(y=65)の空気マス
+    public static int slotRowBX(int dir) { return dir * (CAS_W - 3); }        // 上段ボタン(y=66)の空気マス
+    public static int slotSeatX(int dir) { return dir * (CAS_W - 5); }        // 椅子
+    /** プレイヤーから見て左→右(k=0,1,2)の列のz。 dir=-1(西の台)は南が左。 */
+    public static int slotCol(int dir, int zc, int k) { return dir < 0 ? zc + (1 - k) * 2 : zc + (k - 1) * 2; }
+    /** ボタン/リール窓が向いている向き(ブロック状態の facing) */
     public static String slotFacing(int dir) { return dir < 0 ? "east" : "west"; }
+    /** 椅子に座った人が向く向き(yaw)。西の台=西向き(90) / 東の台=東向き(-90) */
+    public static float slotYaw(int dir) { return dir < 0 ? 90f : -90f; }
+    public static double slotReelX(int dir) { return slotUnitFrontX(dir) + dir + 0.5; }
+
+    // ブラックジャック: 3席。座席は北側(z=BJ_SEAT_Z)で南(ディーラー側)を向く。ボタンは卓の手前の面(y=65, z=BJ_BTN_Z)
+    public static final int[] BJ_SEAT_X = {-6, 0, 6};
+    public static final int BJ_SEAT_Z = 31, BJ_BTN_Z = 32, BJ_APRON_Z = 33, BJ_Z1 = 37, BJ_BACK_Z = 38, BJ_X0 = -9, BJ_X1 = 9;
+
+    // ポーカー(テキサスホールデム): 4席。{x, z, 向き(+1=南向き/-1=北向き)}。卓は z=PK_Z0..PK_Z1
+    public static final int[][] PK_SEAT = {{-4, 45, 1}, {4, 45, 1}, {-4, 54, -1}, {4, 54, -1}};
+    public static final int PK_X0 = -7, PK_X1 = 7, PK_Z0 = 47, PK_Z1 = 52;
+    /** 座席の前の5つのボタン(左→右 k=0..4)のx。dz=+1(南向き)は東が左。ボタンのz=座席のz+dz、高さ65 */
+    public static int btnX(int seatX, int k, int dz) { return dz > 0 ? seatX + (2 - k) : seatX - (2 - k); }
 }

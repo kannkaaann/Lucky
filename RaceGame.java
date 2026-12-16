@@ -37,7 +37,7 @@ import java.util.*;
  * - v1.2.0: コース全体のチャンクを強制ロードしてから作る/生成を検証して自己修復する/スタートゲート/スタートとゴールの建築/距離標/浮島。
  */
 public class RaceGame extends Game {
-    static final int Y = 100;          // 道の高さ
+    static final int Y = 70;           // 道の高さ(ロビーや他のゲームと同じくらいの高さ)
     static final int MARGIN = 14;      // 角から最初/最後の壁までの距離
     static final int START_CELL = 6;   // スタート位置(後ろに6マスの足場)
     static final int GATE_CELL = START_CELL + 3;   // スタートゲート(開始まで通れない鉄格子)の位置
@@ -84,9 +84,33 @@ public class RaceGame extends Game {
 
     @Override public String name() { return "ラッキー一本道レース"; }
 
+    /** ロビーと同じ「永続ワールド」として作る(終了時に削除)。一時ワールドで足場が表示されない問題への対策。 */
     @Override protected ServerWorld createWorld() {
-        return open(WorldFactory.voidConfig(server, DimensionTypes.OVERWORLD, 6000, false)
-                .setGameRule(GameRules.KEEP_INVENTORY, true));
+        return openPersistent(new net.minecraft.util.Identifier("luckylobby", "race_" + Long.toString(System.currentTimeMillis(), 36)),
+                WorldFactory.voidConfig(server, DimensionTypes.OVERWORLD, 6000, false)
+                        .setGameRule(GameRules.KEEP_INVENTORY, true));
+    }
+
+    @Override protected int prepareTicks() { return 60; }
+
+    /** スタート地点の足場が実際に存在し、チャンクが読み込まれていたら準備完了。 */
+    @Override protected boolean prepReady() {
+        for (PInfo i : players.values()) {
+            BlockPos below = BlockPos.ofFloored(i.spawn).down();
+            if (!world.isChunkLoaded(below) || world.getBlockState(below).isAir()) return false;
+        }
+        return true;
+    }
+
+    @Override public List<String> diagLines() {
+        List<String> l = super.diagLines();
+        if (cells.isEmpty()) return l;
+        int ok = 0, total = Math.min(20, cells.get(0).size());
+        for (int j = 0; j < total; j++) { int[] q = cells.get(0).get(j); if (!world.getBlockState(new BlockPos(q[0], Y, q[1])).isAir()) ok++; }
+        int g = 0; for (BlockPos bp : gate) if (!world.getBlockState(bp).isAir()) g++;
+        l.add("§7レース: コース先頭20マスのうち足場あり §f" + ok + "/" + total + " §7/ ゲート §f" + g + "/" + gate.size()
+                + " §7/ 強制ロードチャンク §f" + forced.size() + " §7/ 道の高さ §fY=" + Y);
+        return l;
     }
 
     static int[] normal(int dir) { return new int[]{DIRS[dir][1], -DIRS[dir][0]}; } // 進行方向の左
@@ -454,6 +478,15 @@ public class RaceGame extends Game {
 
     /** カウントダウンの各tick: 生成の検証(最初の数tick)。足場が無ければその場で作り直す。 */
     @Override protected void onCountdown(int left) {
+        if (left == 170) {
+            for (PInfo i : players.values()) {
+                ServerPlayerEntity p = online(i);
+                if (p == null) continue;
+                BlockPos below = BlockPos.ofFloored(i.spawn).down();
+                p.sendMessage(Util.plain("§7[レース診断] 足元: §f" + net.minecraft.registry.Registries.BLOCK.getId(world.getBlockState(below).getBlock())
+                        + " §7/ チャンク読込: §f" + world.isChunkLoaded(below) + " §7/ 世界: §f" + world.getRegistryKey().getValue()));
+            }
+        }
         if (verified || left > 190) return;
         verified = true;
         boolean ok = true;

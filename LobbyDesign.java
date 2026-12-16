@@ -21,7 +21,7 @@ public final class LobbyDesign {
         Blueprint b = new Blueprint(X0, Y0, Z0, X1, Y1, Z1);
         island(b);
         wing(b, Layout.CON_W, -1, Layout.CON_BACK_WALL_Z, 72, 4, "stone_bricks", COPPER, "spruce_planks");
-        wing(b, Layout.CAS_W, +1, Layout.CAS_BACK_WALL_Z, Layout.CAS_WALL_TOP, 5, "red_nether_bricks", COPPER, "dark_oak_planks");
+        wing(b, Layout.CAS_W, +1, Layout.CAS_BACK_WALL_Z, Layout.CAS_WALL_TOP, Layout.CAS_RISE, "red_nether_bricks", COPPER, "dark_oak_planks");
         rotunda(b);
         apron(b);
         rotundaInterior(b);

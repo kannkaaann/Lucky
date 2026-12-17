@@ -73,7 +73,7 @@ public final class Casino {
             case "flip" -> sound(w, pos, SoundEvents.ITEM_BOOK_PAGE_TURN, 1.7f);
             case "chip" -> sound(w, pos, SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 1.4f);
             case "win" -> sound(w, pos, SoundEvents.ENTITY_PLAYER_LEVELUP, 1.2f);
-            default -> sound(w, pos, SoundEvents.UI_BUTTON_CLICK, 1.3f);
+            default -> sound(w, pos, SoundEvents.BLOCK_STONE_BUTTON_CLICK_ON, 1.3f);
         }
     }
 
